@@ -1,0 +1,182 @@
+import asyncio
+import os
+import random
+import time
+from playwright.async_api import async_playwright, Page
+
+try:
+    from playwright_stealth import stealth_async
+    HAS_STEALTH = True
+except ImportError:
+    HAS_STEALTH = False
+
+import config
+
+USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0",
+]
+
+PROXIES_FILE = os.path.join(os.path.dirname(__file__), "proxies.txt")
+PROXY_USERNAME = "jyrxjwnv"
+PROXY_PASSWORD = "j503nd5m4538"
+
+# Максимум прокси на ОДНУ страницу. Если за столько не загрузилось —
+# проблема в самой странице (битый URL / geo-блок / тяжёлая), перебор
+# тысячи прокси не поможет. Лучше SKIP и добрать позже «Докачкой».
+MAX_PROXY_ATTEMPTS = 6
+
+# Экономия трафика: эти типы ресурсов не нужны для парсинга текста.
+# Режем их на лету → −70-80% трафика (важно для резидентных прокси с лимитом).
+# Скрипты/XHR НЕ режем — SPA-сайты застройщиков без них не отрендерят данные.
+BLOCKED_RESOURCE_TYPES = {"image", "media", "font", "stylesheet"}
+
+
+def load_proxies() -> list[dict]:
+    """
+    Читает proxies.txt. Поддерживает форматы:
+      host:port                      — использует PROXY_USERNAME/PROXY_PASSWORD
+      host:port:username:password    — свои credentials
+      http://host:port               — без авторизации / глобальные credentials
+    """
+    proxies = []
+    if not os.path.exists(PROXIES_FILE):
+        return proxies
+    with open(PROXIES_FILE) as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("http"):
+                proxies.append({"server": line, "username": PROXY_USERNAME, "password": PROXY_PASSWORD})
+            else:
+                parts = line.split(":")
+                if len(parts) == 4:
+                    host, port, user, pwd = parts
+                    proxies.append({"server": f"http://{host}:{port}", "username": user, "password": pwd})
+                elif len(parts) == 2:
+                    proxies.append({"server": f"http://{line}", "username": PROXY_USERNAME, "password": PROXY_PASSWORD})
+    return proxies
+
+
+async def _apply_stealth(page: Page):
+    await page.add_init_script("""
+        Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+        Object.defineProperty(navigator, 'plugins', {get: () => [1,2,3]});
+        Object.defineProperty(navigator, 'languages', {get: () => ['ru-RU','ru','en-US']});
+        window.chrome = {runtime: {}};
+    """)
+
+
+async def _fetch_with_proxy(url: str, proxy: dict | None, wait_selector: str, timeout: int, block_scripts: bool = False) -> str:
+    launch_kwargs = {
+        "headless": True,
+        "args": [
+            "--no-sandbox",
+            "--disable-blink-features=AutomationControlled",
+            "--disable-dev-shm-usage",
+        ],
+    }
+    if proxy:
+        launch_kwargs["proxy"] = proxy
+        print(f"  proxy: {proxy['server']}")
+    else:
+        print(f"  proxy: нет (прямое подключение)")
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(**launch_kwargs)
+        context = await browser.new_context(
+            user_agent=random.choice(USER_AGENTS),
+            locale="ru-RU",
+            timezone_id="Europe/Moscow",
+            viewport={"width": 1440, "height": 900},
+            extra_http_headers={
+                "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+            },
+        )
+        # Экономия трафика: блокируем тяжёлые ресурсы (картинки/медиа/шрифты/css).
+        # Для ЦИАН (SSR — данные уже в HTML) дополнительно режем скрипты.
+        blocked = BLOCKED_RESOURCE_TYPES | ({"script"} if block_scripts else set())
+        async def _block_heavy(route):
+            if route.request.resource_type in blocked:
+                await route.abort()
+            else:
+                await route.continue_()
+        await context.route("**/*", _block_heavy)
+
+        page = await context.new_page()
+
+        if HAS_STEALTH:
+            await stealth_async(page)
+        else:
+            await _apply_stealth(page)
+
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+            if wait_selector:
+                try:
+                    await page.wait_for_selector(wait_selector, timeout=15000)
+                except Exception:
+                    pass
+            else:
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=15000)
+                except Exception:
+                    pass
+            await page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
+            await asyncio.sleep(1.5)
+            html = await page.content()
+        finally:
+            await browser.close()
+    return html
+
+
+async def fetch_page(url: str, wait_selector: str = None, timeout: int = 30000, block_scripts: bool = False) -> str:
+    """
+    Перебирает все прокси из proxies.txt по очереди (случайный стартовый индекс).
+    Если ни один не сработал — пробует прямое подключение.
+    Бросает исключение только если всё провалилось.
+    block_scripts=True — резать JS (для ЦИАН; сайтам застройщиков НЕ ставить).
+    """
+    proxies = load_proxies()
+    if not proxies:
+        return await _fetch_with_proxy(url, None, wait_selector, timeout, block_scripts)
+
+    # Случайный старт чтобы не всегда бить в один прокси
+    start = random.randint(0, len(proxies) - 1)
+    ordered = proxies[start:] + proxies[:start]
+    # Берём только первые MAX_PROXY_ATTEMPTS — не перебираем тысячу
+    attempts = ordered[:MAX_PROXY_ATTEMPTS]
+
+    last_error = None
+    for i, proxy in enumerate(attempts, 1):
+        try:
+            html = await _fetch_with_proxy(url, proxy, wait_selector, timeout, block_scripts)
+            return html
+        except Exception as e:
+            err_msg = str(e)
+            if "ERR_TUNNEL_CONNECTION_FAILED" in err_msg or "402" in err_msg:
+                print(f"  ↳ прокси {i} из {len(attempts)}: туннель заблокирован...")
+            else:
+                print(f"  ↳ прокси {i} из {len(attempts)}: {type(e).__name__}: {err_msg[:80]}")
+            last_error = e
+
+    # Fallback: без прокси
+    print(f"  ↳ все прокси провалились, пробуем без прокси...")
+    try:
+        return await _fetch_with_proxy(url, None, wait_selector, timeout, block_scripts)
+    except Exception as e:
+        raise Exception(f"Все прокси и прямое подключение провалились. Последняя ошибка: {last_error}") from e
+
+
+def fetch_page_sync(url: str, wait_selector: str = None, block_scripts: bool = False) -> str:
+    return asyncio.run(fetch_page(url, wait_selector, block_scripts=block_scripts))
+
+
+def random_delay():
+    delay = random.uniform(config.DELAY_MIN, config.DELAY_MAX)
+    print(f"  pause {delay:.1f}s...")
+    time.sleep(delay)

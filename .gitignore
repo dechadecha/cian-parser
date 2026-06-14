@@ -1,0 +1,25 @@
+# Секреты — никогда в git
+service_account.json
+.env
+proxys_55820.txt
+proxies.txt
+secrets-local.txt
+sync-memory.ps1
+
+# Отладочные HTML-дампы
+debug_*.html
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Фото котика (опционально — большой бинарник)
+photo_2025-07-16_13-20-57.jpg

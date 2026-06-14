@@ -1,0 +1,232 @@
+"""
+Парсер страниц ЖК на ЦИАН.
+Использует data-name атрибуты — стабильнее CSS-классов.
+"""
+
+import re
+from bs4 import BeautifulSoup
+
+
+def _clean(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _dn(soup, name: str) -> str:
+    el = soup.find(attrs={"data-name": name})
+    return _clean(el.get_text(" ")) if el else ""
+
+
+def _dn_all(soup, name: str) -> list[str]:
+    return [_clean(el.get_text(" ")) for el in soup.find_all(attrs={"data-name": name})]
+
+
+def _extract_mortgage_rate(soup) -> str:
+    """Минимальная ставка ипотеки из калькулятора."""
+    # [OfferCard] "Абсолют Банк Семейная 5,75% от 29 120 ₽"
+    rates = []
+    for card in soup.find_all(attrs={"data-name": "OfferCard"}):
+        text = _clean(card.get_text(" "))
+        m = re.search(r"(\d+[,\.]\d+)\s*%", text)
+        if m:
+            try:
+                rates.append(float(m.group(1).replace(",", ".")))
+            except ValueError:
+                pass
+    if rates:
+        return f"от {min(rates):.2f}%".replace(".", ",")
+    return ""
+
+
+def _extract_рассрочка(promo_items: list[str]) -> str:
+    """Условия рассрочки из акций."""
+    found = []
+    for item in promo_items:
+        if "рассрочк" in item.lower():
+            found.append(item)
+    return "; ".join(found[:3])
+
+
+def _extract_лоты(soup) -> str:
+    """Детализация лотов по типам комнат."""
+    # [OffersRow] "Студии От 26 м² 16,3–19,7 млн ₽ 20 предложений"
+    rows = _dn_all(soup, "OffersRow")
+    result = []
+    for row in rows:
+        # Убираем хвост "Студия Корпус 4 4 кв. 2027 26,2 м² 16,87 млн ₽..."
+        # Оставляем только первую строку типа комнат
+        m = re.match(
+            r"(Студи\w+|[1-5]-комнатн\w+|Апартамент\w*)\s+"
+            r"[Оо]т\s+([\d,]+\s*м²)\s+([\d,–\s]+млн\s*₽)\s+(\d+)\s*предложени",
+            row
+        )
+        if m:
+            result.append(f"{m.group(1)} от {m.group(2)}, {m.group(3)}, {m.group(4)} шт.")
+        else:
+            # fallback: берём первые 80 символов строки
+            short = row.split("  ")[0][:80]
+            if any(k in short for k in ["Студи", "комнатн", "Апарт"]):
+                result.append(short)
+    return "\n".join(result[:5])
+
+
+def _extract_этажность(soup) -> str:
+    """Этажность + корпуса + очереди из SpecificationsSeoTable."""
+    spec = _dn(soup, "TitleValueList") or _dn(soup, "SpecificationsSeoTable")
+
+    этажность = ""
+    m = re.search(r"Этажность\s+([\d–\-]+)", spec)
+    if m:
+        этажность = f"Этажность {m.group(1)}"
+
+    корпуса = ""
+    m = re.search(r"Корпуса\s+(\d+)", spec)
+    if m:
+        корпуса = f"{m.group(1)} корпусов"
+
+    очереди = ""
+    m = re.search(r"Очередей?\s+(\d+)", spec)
+    if m:
+        очереди = f"{m.group(1)} очереди"
+
+    parts = [p for p in [этажность, корпуса, очереди] if p]
+    return ", ".join(parts)
+
+
+_PROMO_NOISE = re.compile(
+    r"цены (выросли|снизились|не изменились)|в среднем продаётся|за полгода|за год|"
+    r"позвоните застройщику|он расскажет",
+    re.IGNORECASE,
+)
+
+def _extract_акции(promo_items: list[str], promo_block: str) -> str:
+    """Акции и скидки, без рассрочки и без статистики ЦИАН."""
+    found = [
+        p for p in promo_items
+        if p and "рассрочк" not in p.lower() and not _PROMO_NOISE.search(p)
+    ]
+    if found:
+        return "; ".join(found[:8])
+    # fallback: только если явно упоминается скидка/акция
+    if promo_block and re.search(r"скид|акци|выгод", promo_block, re.I):
+        clean = _PROMO_NOISE.sub("", promo_block).strip()
+        return clean[:200]
+    return ""
+
+
+def parse_cian_page(html: str, project_name: str, циан_url: str, сайт_url: str = "") -> dict:
+    soup = BeautifulSoup(html, "html.parser")
+
+    # ── Цена (одно поле) ───────────────────────────────────────────────────
+    price_block = _dn(soup, "Price")
+    # "16,34–74,25 млн ₽ 452 300–710 000 ₽/м²"
+    цены = _clean(price_block)
+
+    # ── Застройщик ────────────────────────────────────────────────────────
+    застройщик = _dn(soup, "BasicInfoLink")
+    if not застройщик:
+        bi = _dn(soup, "BuilderInfoItem")
+        застройщик = re.sub(r"^Застройщик\s*", "", bi).strip()
+
+    # ── Срок сдачи ────────────────────────────────────────────────────────
+    срок_сдачи = ""
+    for item in _dn_all(soup, "SimpleInfoItem"):
+        if item.lower().startswith("сдача"):
+            срок_сдачи = re.sub(r"^Сдача\s*", "", item).strip()
+            break
+    if not срок_сдачи:
+        spec = _dn(soup, "SpecificationsSeoTable")
+        m = re.search(r"Сдача\s+([\d–\-]+)", spec)
+        if m:
+            срок_сдачи = m.group(1)
+
+    # ── Класс / статус ────────────────────────────────────────────────────
+    статус_дома = ""
+    for item in _dn_all(soup, "SimpleInfoItem"):
+        if item.lower().startswith("класс"):
+            статус_дома = re.sub(r"^Класс\s*", "", item).strip()
+            break
+
+    # ── Метро + время ─────────────────────────────────────────────────────
+    # ЦИАН кладёт время в адресную строку: "м. Владыкино 17 мин."
+    метро = ""
+    full_text = soup.get_text(" ")
+    m = re.search(r"м\.\s*([\w\s\-]{3,30}?)\s+(\d+)\s*мин", full_text)
+    if m:
+        station = _clean(m.group(1)).rstrip(",—–-").strip()
+        mins = m.group(2)
+        ctx = full_text[m.start():m.end() + 30].lower()
+        if "пеш" in ctx:
+            метро = f"{station}, {mins} мин. пешком"
+        else:
+            метро = f"{station}, {mins} мин."
+    # Fallback: название станции из SimpleInfoItem
+    if not метро:
+        for item in _dn_all(soup, "SimpleInfoItem"):
+            if item.lower().startswith("метро"):
+                метро = re.sub(r"^Метро\s*", "", item).strip()
+                break
+
+    # ── Наличие лотов (детализированно) ───────────────────────────────────
+    наличие_лотов = _extract_лоты(soup)
+    if not наличие_лотов:
+        header = _dn(soup, "OffersHeader")
+        m = re.search(r"(\d+)\s*(?:квартир|лот)", header)
+        наличие_лотов = f"{m.group(1)} квартир" if m else ""
+
+    # ── Этажность + корпуса ───────────────────────────────────────────────
+    этажность = _extract_этажность(soup)
+
+    # ── Акции ─────────────────────────────────────────────────────────────
+    promo_items = _dn_all(soup, "PromoItem")
+    promo_block = _dn(soup, "Promo")
+
+    # ── Рассрочка (условия) ───────────────────────────────────────────────
+    рассрочка = _extract_рассрочка(promo_items)
+    if not рассрочка:
+        # ищем в тексте акций
+        for item in promo_items:
+            if "рассрочк" in item.lower():
+                рассрочка = item
+                break
+
+    # ── Ипотека (ставка) ──────────────────────────────────────────────────
+    ипотека = _extract_mortgage_rate(soup)
+    if not ипотека and "ипотек" in _dn(soup, "Main").lower():
+        ипотека = "Да"
+
+    # ── Акции (без рассрочки) ─────────────────────────────────────────────
+    акции = _extract_акции(promo_items, promo_block)
+
+    # ── Инфраструктура ────────────────────────────────────────────────────
+    advantages = _dn_all(soup, "AdvantageItem")
+    инфраструктура = "; ".join(advantages)
+
+    # ── Паркинг / видовые ─────────────────────────────────────────────────
+    видовые_паркинг = ""
+    for d in _dn_all(soup, "DetailedSpecifications"):
+        if "паркинг" in d.lower() or "парковк" in d.lower():
+            видовые_паркинг = d[:150]
+            break
+
+    # УТП заполняется отдельно через fetch_utp.py (Яндекс реклама)
+    утп = ""
+
+    return {
+        "проект": project_name,
+        "циан_url": циан_url,
+        "сайт_url": сайт_url,
+        "застройщик": застройщик,
+        "рассрочка": рассрочка,
+        "ипотека": ипотека,
+        "наличие_лотов": наличие_лотов,
+        "этажность": этажность,
+        "цены": цены,
+        "срок_сдачи": срок_сдачи,
+        "инфраструктура": инфраструктура,
+        "видовые_паркинг": видовые_паркинг,
+        "метро": метро,
+        "статус_дома": статус_дома,
+        "акции": акции,
+        "утп": утп,
+        "комментарии": "",
+    }

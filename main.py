@@ -1,0 +1,173 @@
+"""
+Главный скрипт: читает Справочник_проектов -> парсит ЦИАН -> пишет в Google Sheets.
+
+Запуск:
+    python main.py              -- все проекты
+    python main.py "Alia"       -- фильтр по имени
+    python main.py --limit 2    -- первые N проектов
+"""
+
+import sys
+import os
+import signal
+import traceback
+
+import sheets
+import browser
+import cian_parser
+import site_parser
+
+PIDFILE = "/tmp/cian_parser.pid"
+
+CIAN_READY_SELECTOR = (
+    "[data-name='OffersHeader'], "
+    "[data-name='Price'], "
+    "[data-name='NewbuildingName'], "
+    "h1"
+)
+
+def write_pid():
+    """Убиваем старый процесс если есть, записываем свой PID."""
+    if os.path.exists(PIDFILE):
+        try:
+            old_pid = int(open(PIDFILE).read().strip())
+            os.kill(old_pid, signal.SIGTERM)
+            print(f"Остановлен старый процесс PID={old_pid}")
+        except (ProcessLookupError, ValueError):
+            pass
+    with open(PIDFILE, "w") as f:
+        f.write(str(os.getpid()))
+
+
+def remove_pid():
+    try:
+        os.remove(PIDFILE)
+    except FileNotFoundError:
+        pass
+
+
+def fetch_with_retry(url: str, wait_selector: str = None, block_scripts: bool = False) -> str | None:
+    """Загружает страницу, перебирая все прокси из proxies.txt."""
+    try:
+        html = browser.fetch_page_sync(url, wait_selector=wait_selector, block_scripts=block_scripts)
+        if len(html) < 5000:
+            print(f"  ⚠️  Страница слишком короткая ({len(html)} байт) — возможно блокировка")
+            return None
+        return html
+    except Exception as e:
+        print(f"  ⚠️  Не удалось загрузить: {str(e)[:120]}")
+        return None
+
+
+def run(filter_name: str = None, limit: int = None):
+    write_pid()
+    try:
+        _run(filter_name, limit)
+    finally:
+        remove_pid()
+
+
+def _run(filter_name: str = None, limit: int = None):
+    print("Подключаемся к Google Sheets...")
+    ss = sheets.get_spreadsheet()
+    sheets.ensure_sheet_headers(ss)
+
+    projects = sheets.read_справочник(ss)
+    print(f"Найдено проектов: {len(projects)}")
+
+    # Фильтруем только валидные ЦИАН URL
+    projects = [p for p in projects if p["циан_url"].startswith("http")]
+    print(f"С ЦИАН URL: {len(projects)}")
+
+    if filter_name:
+        projects = [p for p in projects if filter_name.lower() in p["проект"].lower()]
+        print(f"После фильтра: {len(projects)}")
+
+    if limit:
+        projects = projects[:limit]
+        print(f"Лимит: {limit}")
+
+    if not projects:
+        print("Нет проектов для обработки.")
+        return
+
+    ok, failed, skipped = 0, [], []
+
+    for i, proj in enumerate(projects, 1):
+        name = proj["проект"]
+        url = proj["циан_url"]
+        print(f"\n[{i}/{len(projects)}] {name}")
+        print(f"  {url}")
+
+        html = fetch_with_retry(url, wait_selector=CIAN_READY_SELECTOR, block_scripts=True)
+
+        if html is None:
+            print(f"  SKIP — не удалось загрузить страницу")
+            skipped.append(name)
+        else:
+            try:
+                from bs4 import BeautifulSoup
+                raw_text = BeautifulSoup(html, "html.parser").get_text(" ")[:8000]
+
+                data = cian_parser.parse_cian_page(html, name, url, proj.get("сайт_url", ""))
+
+                # Парсинг сайта застройщика
+                site_url = proj.get("сайт_url", "")
+                site_data = {}
+                raw_site_text = ""
+                if site_url.startswith("http"):
+                    print(f"  Парсим сайт: {site_url}")
+                    browser.random_delay()
+                    site_html = fetch_with_retry(site_url)
+                    if site_html:
+                        raw_site_text = BeautifulSoup(site_html, "html.parser").get_text(" ")[:8000]
+                        site_data = site_parser.parse_site_page(site_html)
+                        print(f"  Сайт OK | метро={site_data.get('метро') or '—'} | сдача={site_data.get('срок_сдачи') or '—'}")
+                    else:
+                        print(f"  Сайт: не удалось загрузить")
+
+                sheets.upsert_raw(ss, name, url, raw_text, raw_site_text)
+
+                # Мержим данные ЦИАН + сайт
+                merge_fields = ["метро", "срок_сдачи", "цены", "ипотека", "рассрочка", "инфраструктура"]
+                for field in merge_fields:
+                    if field in site_data:
+                        data[field] = site_parser.merge(data.get(field, ""), site_data[field])
+
+                sheets.upsert_library(ss, data)
+
+                print(f"  OK | застройщик={data['застройщик'] or '?'} | "
+                      f"цена={data['цены'] or '?'} | сдача={data['срок_сдачи'] or '?'}")
+                ok += 1
+
+            except Exception as e:
+                print(f"  ERROR: {e}")
+                traceback.print_exc()
+                failed.append(name)
+
+        if i < len(projects):
+            browser.random_delay()
+
+    print(f"\n{'='*50}")
+    print(f"OK: {ok} | Пропущено: {len(skipped)} | Ошибок: {len(failed)}")
+    if skipped:
+        print(f"Пропущены: {', '.join(skipped)}")
+    if failed:
+        print(f"Ошибки: {', '.join(failed)}")
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    filter_arg = None
+    limit_arg = None
+
+    i = 0
+    while i < len(args):
+        if args[i] == "--limit" and i + 1 < len(args):
+            limit_arg = int(args[i + 1])
+            i += 2
+        else:
+            filter_arg = args[i]
+            i += 1
+
+    run(filter_arg, limit_arg)
