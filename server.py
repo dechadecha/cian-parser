@@ -225,7 +225,7 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started):
 
 
 # ── Запуск парсера ───────────────────────────────────────────
-def _run_parser(cmd, gen, project=None):
+def _run_parser(cmd, gen, project=None, limit=None):
     labels = {
         "RUN_FULL":   "Полный сбор",
         "RUN_CIAN":   "Только ЦИАН",
@@ -234,19 +234,23 @@ def _run_parser(cmd, gen, project=None):
         "RUN_ONE":    f"Один проект: {project or '?'}",
     }
     command_label = labels.get(cmd, cmd)
+    if limit:
+        command_label += f" [лимит {limit}]"
 
     run_haiku = cmd in ("RUN_FULL", "RUN_RESUME")
 
+    limit_args = ["--limit", str(limit)] if limit else []
+
     scripts = []
     if cmd == "RUN_RESUME":
-        scripts.append(["venv/bin/python3", "-u", "main.py", "--resume"])
+        scripts.append(["venv/bin/python3", "-u", "main.py", "--resume"] + limit_args)
     elif cmd == "RUN_ONE" and project:
         scripts.append(["venv/bin/python3", "-u", "main.py", project])
     else:
         if cmd in ("RUN_FULL", "RUN_CIAN"):
-            scripts.append(["venv/bin/python3", "-u", "main.py"])
+            scripts.append(["venv/bin/python3", "-u", "main.py"] + limit_args)
         if cmd in ("RUN_FULL", "RUN_UTP"):
-            scripts.append(["venv/bin/python3", "-u", "fetch_utp.py"])
+            scripts.append(["venv/bin/python3", "-u", "fetch_utp.py"] + limit_args)
 
     started    = datetime.now()
     log_lines  = []
@@ -362,6 +366,8 @@ class Handler(BaseHTTPRequestHandler):
         elif parsed.path == "/run":
             cmd = qs.get("cmd", ["RUN_FULL"])[0].upper()
             project = qs.get("project", [""])[0]
+            limit_str = qs.get("limit", [""])[0]
+            limit = int(limit_str) if limit_str.isdigit() else None
             if cmd not in ("RUN_FULL", "RUN_CIAN", "RUN_UTP", "RUN_RESUME", "RUN_ONE"):
                 self._send_json(400, {"error": "unknown cmd"})
                 return
@@ -374,12 +380,12 @@ class Handler(BaseHTTPRequestHandler):
                 _state["gen"] += 1
                 gen = _state["gen"]
                 _stop_current()
-                t = threading.Thread(target=_run_parser, args=(cmd, gen, project or None), daemon=True)
+                t = threading.Thread(target=_run_parser, args=(cmd, gen, project or None, limit), daemon=True)
                 t.start()
 
-            msg = f"Запущен: {cmd}" + (f" [{project}]" if project else "") + (" (предыдущий остановлен)" if was_running else "")
+            msg = f"Запущен: {cmd}" + (f" [{project}]" if project else "") + (f" лимит={limit}" if limit else "") + (" (предыдущий остановлен)" if was_running else "")
             self._send_json(200, {"ok": True, "message": msg})
-            print(f"[{datetime.now():%H:%M:%S}] Команда: {cmd}{' ['+project+']' if project else ''} (gen={gen}, был_запущен={was_running})")
+            print(f"[{datetime.now():%H:%M:%S}] Команда: {cmd}{' ['+project+']' if project else ''}{' limit='+str(limit) if limit else ''} (gen={gen}, был_запущен={was_running})")
 
         else:
             self._send_json(404, {"error": "not found"})
