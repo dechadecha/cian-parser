@@ -15,6 +15,7 @@ import signal
 import subprocess
 import threading
 import time
+import urllib.request
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -24,6 +25,7 @@ import config
 SECRET      = "serp_trigger_2026"
 PORT        = 3010
 STATUS_FILE = "/tmp/cian_status.json"
+HAIKU_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbxGK44kmPcNI1ckyfKyLXtbi6CB1H5TuCO_NwP6txLwsTchKthKTrO1feCUHYPgmZY2Fw/exec"
 
 # Паттерны процессов парсера, которые надо гасить при новом запуске.
 # (serp/trigger.js НЕ трогаем — это отдельный постоянный сервис)
@@ -107,6 +109,104 @@ def _stop_current():
     _state["proc"] = None
 
 
+# ── Haiku: разбор сырых текстов сайтов через Apps Script Web App ─
+def _run_haiku_step(gen, command_label, log_lines, started):
+    """Вызывает Haiku Web App батчами пока remaining > 0."""
+    import gspread
+    from google.oauth2.service_account import Credentials
+
+    _write_status("РАБОТАЕТ", command=command_label,
+                  progress="Haiku: читаем сырые тексты...", log_lines=log_lines)
+    log_lines.append("[2/4] Разбор сайтов через Haiku...")
+
+    try:
+        scopes = ["https://www.googleapis.com/auth/spreadsheets"]
+        creds = Credentials.from_service_account_file(
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "service_account.json"),
+            scopes=scopes,
+        )
+        client = gspread.authorize(creds)
+        import config as _cfg
+        ss = client.open_by_key(_cfg.SPREADSHEET_ID)
+
+        # Читаем Сырые_данные: name=col A, raw_site=col D
+        ws_raw = ss.worksheet(_cfg.SHEET_СЫРЫЕ)
+        rows = ws_raw.get_all_values()
+        projects = []
+        for row in rows[1:]:
+            name = row[0].strip() if len(row) > 0 else ""
+            raw_site = row[3].strip() if len(row) > 3 else ""
+            if name and raw_site:
+                projects.append({"name": name, "raw_site": raw_site})
+
+        if not projects:
+            log_lines.append("  Нет сырых текстов для разбора Haiku — пропускаем")
+            return
+
+        log_lines.append(f"  Haiku: {len(projects)} проектов с текстом сайта")
+
+        # Читаем Библиотека_данных для upsert
+        ws_lib = ss.worksheet(_cfg.SHEET_БИБЛИОТЕКА)
+        lib_data = ws_lib.get_all_values()
+
+        processed_total = 0
+        remaining = len(projects)
+        offset = 0
+
+        while remaining > 0:
+            if gen != _state["gen"]:
+                return
+
+            batch = projects[offset:offset + 40]
+            payload = json.dumps({
+                "secret": SECRET,
+                "projects": batch,
+            }).encode("utf-8")
+
+            req = urllib.request.Request(
+                HAIKU_WEBAPP_URL,
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=360) as resp:
+                result = json.loads(resp.read().decode("utf-8"))
+
+            results = result.get("results", [])
+            remaining = result.get("remaining", 0)
+            processed_total += len(results)
+            offset += len(batch)
+
+            # Пишем результаты в Библиотека_данных
+            for r in results:
+                name = r.get("name", "")
+                if not name:
+                    continue
+                for i, row in enumerate(lib_data[1:], start=2):
+                    if row and row[0] == name:
+                        # K=инфраструктура, L=видовые+технич+паркинг, N=статус, O=акции, Q=комментарии(отделка)
+                        видовые = " | ".join(filter(None, [r.get("видовые",""), r.get("технические",""), r.get("паркинг","")]))
+                        ws_lib.update(f"K{i}:K{i}", [[r.get("инфраструктура","")]])
+                        ws_lib.update(f"L{i}:L{i}", [[видовые]])
+                        ws_lib.update(f"N{i}:N{i}", [[r.get("статус","")]])
+                        ws_lib.update(f"O{i}:O{i}", [[r.get("акции","")]])
+                        ws_lib.update(f"Q{i}:Q{i}", [[r.get("отделка","")]])
+                        break
+
+            msg = f"  Haiku: разобрано {processed_total}/{len(projects)}, осталось {remaining}"
+            log_lines.append(msg)
+            _write_status("РАБОТАЕТ", command=command_label,
+                          progress=f"Haiku {processed_total}/{len(projects)}",
+                          log_lines=log_lines)
+            time.sleep(1)
+
+        log_lines.append(f"  Haiku готово: {processed_total} проектов")
+
+    except Exception as e:
+        log_lines.append(f"  Haiku ERROR: {e}")
+        print(f"[Haiku] ERROR: {e}")
+
+
 # ── Запуск парсера ───────────────────────────────────────────
 def _run_parser(cmd, gen, project=None):
     labels = {
@@ -117,6 +217,8 @@ def _run_parser(cmd, gen, project=None):
         "RUN_ONE":    f"Один проект: {project or '?'}",
     }
     command_label = labels.get(cmd, cmd)
+
+    run_haiku = cmd == "RUN_FULL"
 
     scripts = []
     if cmd == "RUN_RESUME":
@@ -188,6 +290,12 @@ def _run_parser(cmd, gen, project=None):
                 last_flush = now
 
         proc.wait()
+
+        # После main.py → запускаем Haiku-разбор сайтов (только RUN_FULL)
+        if run_haiku and script[2] == "main.py" and not superseded():
+            _run_haiku_step(gen, command_label, log_lines, started)
+            if superseded():
+                return
 
     if superseded():
         return
