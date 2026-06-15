@@ -110,7 +110,7 @@ def _stop_current():
 
 
 # ── Haiku: разбор сырых текстов сайтов через Apps Script Web App ─
-def _run_haiku_step(gen, command_label, log_lines, started):
+def _run_haiku_step(gen, cmd, command_label, log_lines, started):
     """Вызывает Haiku Web App батчами пока remaining > 0."""
     import gspread
     from google.oauth2.service_account import Credentials
@@ -149,6 +149,22 @@ def _run_haiku_step(gen, command_label, log_lines, started):
         ws_lib = ss.worksheet(_cfg.SHEET_БИБЛИОТЕКА)
         lib_data = ws_lib.get_all_values()
 
+        # Индекс строк Библиотека_данных: name -> row_number (1-based)
+        lib_index = {}
+        for i, row in enumerate(lib_data[1:], start=2):
+            if row and row[0]:
+                lib_index[row[0]] = i
+
+        # Для RUN_RESUME — пропускаем проекты где статус (col N, idx 13) уже заполнен
+        resume_mode = cmd == "RUN_RESUME"
+        if resume_mode:
+            projects = [p for p in projects if not (
+                lib_index.get(p["name"]) and
+                len(lib_data[lib_index[p["name"]] - 1]) > 13 and
+                lib_data[lib_index[p["name"]] - 1][13].strip()
+            )]
+            log_lines.append(f"  Haiku resume: {len(projects)} проектов без статуса")
+
         processed_total = 0
         remaining = len(projects)
         offset = 0
@@ -177,21 +193,22 @@ def _run_haiku_step(gen, command_label, log_lines, started):
             processed_total += len(results)
             offset += len(batch)
 
-            # Пишем результаты в Библиотека_данных
+            # Батчевый апдейт: собираем все ячейки и пишем одним вызовом
+            batch_updates = []
             for r in results:
                 name = r.get("name", "")
-                if not name:
+                row_i = lib_index.get(name)
+                if not row_i:
                     continue
-                for i, row in enumerate(lib_data[1:], start=2):
-                    if row and row[0] == name:
-                        # K=инфраструктура, L=видовые+технич+паркинг, N=статус, O=акции, Q=комментарии(отделка)
-                        видовые = " | ".join(filter(None, [r.get("видовые",""), r.get("технические",""), r.get("паркинг","")]))
-                        ws_lib.update(f"K{i}:K{i}", [[r.get("инфраструктура","")]])
-                        ws_lib.update(f"L{i}:L{i}", [[видовые]])
-                        ws_lib.update(f"N{i}:N{i}", [[r.get("статус","")]])
-                        ws_lib.update(f"O{i}:O{i}", [[r.get("акции","")]])
-                        ws_lib.update(f"Q{i}:Q{i}", [[r.get("отделка","")]])
-                        break
+                видовые = " | ".join(filter(None, [r.get("видовые",""), r.get("технические",""), r.get("паркинг","")]))
+                batch_updates.append({"range": f"K{row_i}:K{row_i}", "values": [[r.get("инфраструктура","")]]})
+                batch_updates.append({"range": f"L{row_i}:L{row_i}", "values": [[видовые]]})
+                batch_updates.append({"range": f"N{row_i}:N{row_i}", "values": [[r.get("статус","")]]})
+                batch_updates.append({"range": f"O{row_i}:O{row_i}", "values": [[r.get("акции","")]]})
+                batch_updates.append({"range": f"Q{row_i}:Q{row_i}", "values": [[r.get("отделка","")]]})
+
+            if batch_updates:
+                ws_lib.batch_update(batch_updates)
 
             msg = f"  Haiku: разобрано {processed_total}/{len(projects)}, осталось {remaining}"
             log_lines.append(msg)
@@ -218,7 +235,7 @@ def _run_parser(cmd, gen, project=None):
     }
     command_label = labels.get(cmd, cmd)
 
-    run_haiku = cmd == "RUN_FULL"
+    run_haiku = cmd in ("RUN_FULL", "RUN_RESUME")
 
     scripts = []
     if cmd == "RUN_RESUME":
@@ -293,7 +310,7 @@ def _run_parser(cmd, gen, project=None):
 
         # После main.py → запускаем Haiku-разбор сайтов (только RUN_FULL)
         if run_haiku and script[2] == "main.py" and not superseded():
-            _run_haiku_step(gen, command_label, log_lines, started)
+            _run_haiku_step(gen, cmd, command_label, log_lines, started)
             if superseded():
                 return
 
