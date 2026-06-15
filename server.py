@@ -250,7 +250,7 @@ def _run_parser(cmd, gen, project=None, limit=None):
         if cmd in ("RUN_FULL", "RUN_CIAN"):
             scripts.append(["venv/bin/python3", "-u", "main.py"] + limit_args)
         if cmd in ("RUN_FULL", "RUN_UTP"):
-            scripts.append(["venv/bin/python3", "-u", "fetch_utp.py"] + limit_args)
+            scripts.append(["venv/bin/python3", "-u", "fetch_utp.py"])  # limit не поддерживает
 
     started    = datetime.now()
     log_lines  = []
