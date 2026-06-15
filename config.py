@@ -18,6 +18,7 @@ COL_ГЕО = 3             # D
 COL_ПРИМЕЧАНИЕ = 4      # E
 COL_DOMAINS_EXTRA = 5   # F — доп. домены через запятую (mrqz.me/abc, лендинг)
 COL_CAMPAIGN_MARKERS = 6  # G — уникальные маркеры из UTM/redirect_url через запятую
+COL_ЯНДЕКС_URL = 7        # H — URL на Яндекс Недвижимость
 
 # Задержки между запросами (секунды)
 DELAY_MIN = 4

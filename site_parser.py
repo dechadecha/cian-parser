@@ -248,21 +248,16 @@ def parse_site_page(html: str) -> dict:
     }
 
 
-def merge(cian_val: str, site_val: str) -> str:
+def merge(*values: str) -> str:
     """
-    Мерж значений из двух источников.
-    - Оба есть и различаются → 'Циан: X\nСайт: Y'
-    - Только один → просто значение (без префикса)
-    - Одинаковые → одно значение
+    Мерж значений из нескольких источников (ЦИАН, сайт, Яндекс и т.д.).
+    - Одинаковые → берём первое найденное
+    - Разные → объединяем через ' | '
+    - Пустые пропускаем
     """
-    c = (cian_val or "").strip()
-    s = (site_val or "").strip()
-    if not c and not s:
-        return ""
-    if not c:
-        return s
-    if not s:
-        return c
-    if c == s:
-        return c
-    return f"Циан: {c}\nСайт: {s}"
+    seen = []
+    for v in values:
+        v = (v or "").strip()
+        if v and v not in seen:
+            seen.append(v)
+    return " | ".join(seen)

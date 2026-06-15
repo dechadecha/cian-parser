@@ -16,6 +16,7 @@ import sheets
 import browser
 import cian_parser
 import site_parser
+import yandex_parser
 
 PIDFILE = "/tmp/cian_parser.pid"
 
@@ -133,13 +134,30 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
                     else:
                         print(f"  Сайт: не удалось загрузить")
 
+                # Парсинг Яндекс Недвижимости
+                yandex_url = proj.get("яндекс_url", "")
+                yandex_data = {}
+                if yandex_url.startswith("http"):
+                    print(f"  Парсим Яндекс: {yandex_url}")
+                    browser.random_delay()
+                    yandex_html = fetch_with_retry(yandex_url)
+                    if yandex_html:
+                        yandex_data = yandex_parser.parse_yandex_page(yandex_html)
+                        print(f"  Яндекс OK | метро={yandex_data.get('метро') or '—'} | цена={yandex_data.get('цены') or '—'}")
+                    else:
+                        print(f"  Яндекс: не удалось загрузить")
+
                 sheets.upsert_raw(ss, name, url, raw_text, raw_site_text, status="OK")
 
-                # Мержим данные ЦИАН + сайт
-                merge_fields = ["метро", "срок_сдачи", "цены", "ипотека", "рассрочка", "инфраструктура"]
+                # Мержим данные ЦИАН + сайт + Яндекс (одинаковые → первое, разные → через ' | ')
+                merge_fields = ["метро", "срок_сдачи", "цены", "ипотека", "рассрочка", "инфраструктура",
+                                "застройщик", "этажность", "наличие_лотов"]
                 for field in merge_fields:
-                    if field in site_data:
-                        data[field] = site_parser.merge(data.get(field, ""), site_data[field])
+                    data[field] = site_parser.merge(
+                        data.get(field, ""),
+                        site_data.get(field, ""),
+                        yandex_data.get(field, ""),
+                    )
 
                 sheets.upsert_library(ss, data)
 

@@ -63,6 +63,7 @@ def read_справочник(ss):
             "примечание":       _col(row, config.COL_ПРИМЕЧАНИЕ),
             "domains_extra":    [d.strip() for d in _col(row, config.COL_DOMAINS_EXTRA).split(",") if d.strip()],
             "campaign_markers": [m.strip() for m in _col(row, config.COL_CAMPAIGN_MARKERS).split(",") if m.strip()],
+            "яндекс_url":       _col(row, config.COL_ЯНДЕКС_URL),
         })
     return projects
 
