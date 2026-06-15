@@ -59,15 +59,15 @@ def fetch_with_retry(url: str, wait_selector: str = None, block_scripts: bool = 
         return None
 
 
-def run(filter_name: str = None, limit: int = None):
+def run(filter_name: str = None, limit: int = None, resume: bool = False):
     write_pid()
     try:
-        _run(filter_name, limit)
+        _run(filter_name, limit, resume)
     finally:
         remove_pid()
 
 
-def _run(filter_name: str = None, limit: int = None):
+def _run(filter_name: str = None, limit: int = None, resume: bool = False):
     print("Подключаемся к Google Sheets...")
     ss = sheets.get_spreadsheet()
     sheets.ensure_sheet_headers(ss)
@@ -82,6 +82,12 @@ def _run(filter_name: str = None, limit: int = None):
     if filter_name:
         projects = [p for p in projects if filter_name.lower() in p["проект"].lower()]
         print(f"После фильтра: {len(projects)}")
+
+    if resume:
+        statuses = sheets.read_raw_statuses(ss)
+        before = len(projects)
+        projects = [p for p in projects if statuses.get(p["проект"]) != "OK"]
+        print(f"Режим докачки: пропускаем уже OK, осталось {len(projects)} из {before}")
 
     if limit:
         projects = projects[:limit]
@@ -104,6 +110,7 @@ def _run(filter_name: str = None, limit: int = None):
         if html is None:
             print(f"  SKIP — не удалось загрузить страницу")
             skipped.append(name)
+            sheets.upsert_raw(ss, name, url, "", "", status="SKIP")
         else:
             try:
                 from bs4 import BeautifulSoup
@@ -126,7 +133,7 @@ def _run(filter_name: str = None, limit: int = None):
                     else:
                         print(f"  Сайт: не удалось загрузить")
 
-                sheets.upsert_raw(ss, name, url, raw_text, raw_site_text)
+                sheets.upsert_raw(ss, name, url, raw_text, raw_site_text, status="OK")
 
                 # Мержим данные ЦИАН + сайт
                 merge_fields = ["метро", "срок_сдачи", "цены", "ипотека", "рассрочка", "инфраструктура"]
@@ -144,6 +151,7 @@ def _run(filter_name: str = None, limit: int = None):
                 print(f"  ERROR: {e}")
                 traceback.print_exc()
                 failed.append(name)
+                sheets.upsert_raw(ss, name, url, "", "", status="ERROR")
 
         if i < len(projects):
             browser.random_delay()
@@ -160,14 +168,18 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     filter_arg = None
     limit_arg = None
+    resume_arg = False
 
     i = 0
     while i < len(args):
         if args[i] == "--limit" and i + 1 < len(args):
             limit_arg = int(args[i + 1])
             i += 2
+        elif args[i] == "--resume":
+            resume_arg = True
+            i += 1
         else:
             filter_arg = args[i]
             i += 1
 
-    run(filter_arg, limit_arg)
+    run(filter_arg, limit_arg, resume_arg)

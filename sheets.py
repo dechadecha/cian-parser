@@ -32,7 +32,7 @@ LIBRARY_HEADERS = [
     "Дата обновления",                              # T
 ]
 
-RAW_HEADERS = ["Проект", "ЦИАН URL", "Сырой текст ЦИАН", "Сырой текст сайта", "Дата парсинга"]
+RAW_HEADERS = ["Проект", "ЦИАН URL", "Сырой текст ЦИАН", "Сырой текст сайта", "Дата парсинга", "Статус парсинга"]
 
 
 def get_client():
@@ -111,15 +111,27 @@ def _library_row(data: dict, now: str) -> list:
     ]
 
 
-def upsert_raw(ss, project_name: str, циан_url: str, raw_cian: str, raw_site: str = ""):
+def upsert_raw(ss, project_name: str, циан_url: str, raw_cian: str, raw_site: str = "", status: str = ""):
     ws = ss.worksheet(config.SHEET_СЫРЫЕ)
     data = ws.get_all_values()
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
+    row_data = [project_name, циан_url, raw_cian, raw_site, now, status]
     for i, row in enumerate(data[1:], start=2):
         if row and row[0] == project_name:
-            ws.update(f"A{i}:E{i}", [[project_name, циан_url, raw_cian, raw_site, now]])
+            ws.update(f"A{i}:F{i}", [row_data])
             return
-    ws.append_row([project_name, циан_url, raw_cian, raw_site, now])
+    ws.append_row(row_data)
+
+
+def read_raw_statuses(ss) -> dict:
+    """Возвращает {имя_проекта: статус} из Сырые_данные колонка F."""
+    ws = ss.worksheet(config.SHEET_СЫРЫЕ)
+    data = ws.get_all_values()
+    result = {}
+    for row in data[1:]:
+        if row and row[0]:
+            result[row[0]] = row[5].strip() if len(row) > 5 else ""
+    return result
 
 
 def upsert_library(ss, row_data: dict):

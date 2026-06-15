@@ -66,6 +66,8 @@ function onOpen() {
     .addItem('▶ Запустить полный сбор',        'parserRunFull')
     .addItem('▶ Только ЦИАН + сайты',          'parserRunCian')
     .addItem('▶ Только УТП (реклама)',          'parserRunUtp')
+    .addItem('⏩ Докачать (пропустить OK)',      'parserRunResume')
+    .addItem('🎯 Один проект...',               'parserRunOne')
     .addSeparator()
     .addItem('📊 Статус парсера',               'parserStatus')
     .addSeparator()
@@ -77,21 +79,29 @@ function onOpen() {
 // ═══════════════════════════════════════════════════════════════
 //  КОМАНДЫ ЗАПУСКА  (UrlFetchApp — серверная сторона)
 // ═══════════════════════════════════════════════════════════════
-function parserRunFull() { _parserRun('RUN_FULL'); }
-function parserRunCian() { _parserRun('RUN_CIAN'); }
-function parserRunUtp()  { _parserRun('RUN_UTP'); }
+function parserRunFull()   { _parserRun('RUN_FULL'); }
+function parserRunCian()   { _parserRun('RUN_CIAN'); }
+function parserRunUtp()    { _parserRun('RUN_UTP'); }
+function parserRunResume() { _parserRun('RUN_RESUME'); }
 
-function _parserRun(cmd) {
+function parserRunOne() {
+  var ui = SpreadsheetApp.getUi();
+  var resp = ui.prompt('Один проект', 'Введите название проекта (или часть):', ui.ButtonSet.OK_CANCEL);
+  if (resp.getSelectedButton() !== ui.Button.OK) return;
+  var name = resp.getResponseText().trim();
+  if (!name) return;
+  _parserRun('RUN_ONE', name);
+}
+
+function _parserRun(cmd, project) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var url = PARSER_CFG.SERVER_RUN + cmd + '&spreadsheet_id=' + ss.getId();
+  if (project) url += '&project=' + encodeURIComponent(project);
   try {
-    var resp = UrlFetchApp.fetch(
-      PARSER_CFG.SERVER_RUN + cmd + '&spreadsheet_id=' + ss.getId(),
-      { muteHttpExceptions: true }
-    );
+    var resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
     var data = JSON.parse(resp.getContentText());
     if (data.ok) {
       ss.toast(data.message || ('Команда «' + cmd + '» принята.'), '🤖 Парсер запущен', 6);
-      // сразу открываем окно статуса
       parserStatus();
     } else {
       SpreadsheetApp.getUi().alert('⚠️ ' + (data.message || 'Парсер не запустился.'));
