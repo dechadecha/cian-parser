@@ -176,6 +176,71 @@ def fetch_page_sync(url: str, wait_selector: str = None, block_scripts: bool = F
     return asyncio.run(fetch_page(url, wait_selector, block_scripts=block_scripts))
 
 
+async def _fetch_innertext(url: str, proxy: dict | None, wait_selector: str, timeout: int) -> str:
+    """Загружает SPA-страницу и возвращает innerText (для Яндекс Недвижимости)."""
+    launch_kwargs = {
+        "headless": True,
+        "args": ["--no-sandbox", "--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"],
+    }
+    if proxy:
+        launch_kwargs["proxy"] = proxy
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(**launch_kwargs)
+        context = await browser.new_context(
+            user_agent=random.choice(USER_AGENTS),
+            locale="ru-RU",
+            timezone_id="Europe/Moscow",
+            viewport={"width": 1440, "height": 900},
+        )
+        page = await context.new_page()
+        try:
+            await page.goto(url, wait_until="domcontentloaded", timeout=timeout)
+            if wait_selector:
+                try:
+                    await page.wait_for_selector(wait_selector, timeout=15000)
+                except Exception:
+                    pass
+            else:
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=15000)
+                except Exception:
+                    pass
+            await asyncio.sleep(2)
+            text = await page.evaluate("document.body.innerText")
+        finally:
+            await browser.close()
+    return text
+
+
+async def fetch_innertext(url: str, wait_selector: str = None, timeout: int = 30000) -> str:
+    """Перебирает прокси и возвращает innerText страницы (для SPA как Яндекс)."""
+    proxies = load_proxies()
+    if not proxies:
+        return await _fetch_innertext(url, None, wait_selector, timeout)
+
+    start = random.randint(0, len(proxies) - 1)
+    ordered = proxies[start:] + proxies[:start]
+    attempts = ordered[:MAX_PROXY_ATTEMPTS]
+
+    last_error = None
+    for i, proxy in enumerate(attempts, 1):
+        try:
+            return await _fetch_innertext(url, proxy, wait_selector, timeout)
+        except Exception as e:
+            print(f"  ↳ прокси {i} из {len(attempts)}: {type(e).__name__}: {str(e)[:80]}")
+            last_error = e
+
+    try:
+        return await _fetch_innertext(url, None, wait_selector, timeout)
+    except Exception as e:
+        raise Exception(f"Все прокси провалились. Последняя ошибка: {last_error}") from e
+
+
+def fetch_innertext_sync(url: str, wait_selector: str = None) -> str:
+    return asyncio.run(fetch_innertext(url, wait_selector))
+
+
 def random_delay():
     delay = random.uniform(config.DELAY_MIN, config.DELAY_MAX)
     print(f"  pause {delay:.1f}s...")

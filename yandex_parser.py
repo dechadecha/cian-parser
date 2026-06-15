@@ -1,49 +1,48 @@
 """
 Парсер страниц ЖК на Яндекс Недвижимости.
-Возвращает тот же набор полей что cian_parser, но только заполненные.
-Используется как третий источник после ЦИАН и сайта застройщика.
+Работает с innerText (отрендеренным текстом) — страница SPA, данные грузятся через JS.
+Использует fetch_innertext_sync из browser.py.
 """
 
 import re
-from bs4 import BeautifulSoup
 
 
 def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _get_text(soup) -> str:
-    for tag in soup(["script", "style", "noscript"]):
-        tag.decompose()
-    return _clean(soup.get_text(" "))
-
-
 def _extract_metro(text: str) -> str:
-    """Метро/МЦД из текста Яндекс Недвижимости."""
-    # "м. Владыкино 17 мин. пешком" / "МЦД Одинцово 12 мин."
+    """
+    Формат в тексте:
+      Петровско-Разумовская\n \n17 мин.\nВладыкино\n \n17 мин.
+    Берём первую станцию с временем.
+    """
+    # Паттерн: название станции, потом N мин.
     m = re.search(
-        r"(?:м\.|метро|мцд|мцк)\s+([\w\s\-]{3,35}?)\s+(\d+)\s*мин",
+        r"([\w\s\-]{3,35}?)\s*\n\s*\n?\s*(\d+)\s*мин",
         text, re.IGNORECASE
     )
     if m:
-        station = _clean(m.group(1)).rstrip(",—–-").strip()
+        station = _clean(m.group(1))
         mins = m.group(2)
-        ctx = text[m.start():m.end() + 30].lower()
+        # Проверяем что следующий контекст про пешком/транспорт
+        ctx = text[m.end():m.end() + 40].lower()
         if "пеш" in ctx:
             return f"{station}, {mins} мин. пешком"
         return f"{station}, {mins} мин."
 
-    # fallback — просто название рядом с "метро"
-    m = re.search(r"(?:м\.|метро)\s+([\w\s\-]{3,35}?)(?:[,.\n]|$)", text, re.IGNORECASE)
+    # Fallback: "до метро X, Y мин"
+    m = re.search(r"(?:метро|мцд|мцк)\s+([\w\s\-]{3,35}?),?\s*(\d+)\s*мин", text, re.IGNORECASE)
     if m:
-        return _clean(m.group(1)).rstrip(",—–-. ").strip()
+        return f"{_clean(m.group(1))}, {m.group(2)} мин."
     return ""
 
 
 def _extract_prices(text: str) -> str:
-    """Цены: 'от X млн ₽' или диапазон."""
-    # "от 15,5 млн ₽" / "15,5–74,3 млн ₽"
-    m = re.search(r"([\d,\s]+(?:–|-)\s*[\d,\s]+млн\s*₽)", text)
+    """
+    Формат: "16,34 — 74,26 млн ₽"
+    """
+    m = re.search(r"([\d,]+\s*[–—-]\s*[\d,]+\s*млн\s*₽)", text)
     if m:
         return _clean(m.group(1))
     m = re.search(r"от\s+([\d,]+\s*млн\s*₽)", text, re.IGNORECASE)
@@ -53,41 +52,39 @@ def _extract_prices(text: str) -> str:
 
 
 def _extract_deadline(text: str) -> str:
-    """Срок сдачи."""
-    patterns = [
-        r"сдача\s+(?:в\s+)?(\d\s*(?:кв|квартал)[^.]{0,20}\d{4})",
-        r"(\d{1,2}\s*(?:кв\.?|квартал)\s*\d{4})",
-        r"сдача\s+в\s+(\d{4})",
-        r"сдан\s+в\s+(\d{4})",
-    ]
-    for pat in patterns:
-        m = re.search(pat, text, re.IGNORECASE)
-        if m:
-            return _clean(m.group(1))
-    return ""
-
-
-def _extract_developer(text: str) -> str:
-    """Застройщик."""
-    m = re.search(r"застройщик[:\s]+([^\n,]{3,60}?)(?:\n|,|$)", text, re.IGNORECASE)
+    """Формат: "сдача 4 кв. 2027" или "Сдача 4 кв. 2027, есть сданные"."""
+    m = re.search(r"сдача\s+(\d\s*кв\.?\s*\d{4})", text, re.IGNORECASE)
+    if m:
+        return _clean(m.group(1))
+    m = re.search(r"(\d{1,2}\s*кв\.?\s*\d{4})", text)
     if m:
         return _clean(m.group(1))
     return ""
 
 
-def _extract_mortgage(text: str) -> str:
-    """Ипотека."""
-    m = re.search(r"ипотек[аи]\s+(?:от\s+)?([\d,\.]+)\s*%", text, re.IGNORECASE)
+def _extract_developer(text: str) -> str:
+    """Формат: "Застройщик ГК «Основа»"."""
+    m = re.search(r"застройщик\s+([^\n]{3,60}?)(?:\n|$)", text, re.IGNORECASE)
     if m:
-        return f"от {m.group(1)}%"
-    if re.search(r"ипотек", text, re.IGNORECASE):
-        return "Да"
+        return _clean(m.group(1))
+    return ""
+
+
+def _extract_class(text: str) -> str:
+    """Формат: "Класс жилья\nбизнес" или просто "бизнес" рядом с ценой."""
+    m = re.search(r"класс жилья\s*\n?\s*([\w\-\+]+)", text, re.IGNORECASE)
+    if m:
+        return _clean(m.group(1))
+    # Иногда просто "бизнес" / "премиум" / "комфорт" в карточке
+    m = re.search(r"\n(бизнес|премиум|комфорт\+?|элит|клубн\w+)\n", text, re.IGNORECASE)
+    if m:
+        return _clean(m.group(1))
     return ""
 
 
 def _extract_floors(text: str) -> str:
-    """Этажность."""
-    m = re.search(r"(?:этажей|этажность)[:\s]+(\d+(?:\s*[-–]\s*\d+)?)", text, re.IGNORECASE)
+    """Формат: "Этажность\nот 5 до 31" или "от 5 до 31 этаж"."""
+    m = re.search(r"этажность\s*\n?\s*(от\s+\d+\s+до\s+\d+|\d+(?:\s*[-–]\s*\d+)?)", text, re.IGNORECASE)
     if m:
         return f"Этажность {_clean(m.group(1))}"
     m = re.search(r"(\d+)-этажн", text, re.IGNORECASE)
@@ -96,28 +93,36 @@ def _extract_floors(text: str) -> str:
     return ""
 
 
-def _extract_class(text: str) -> str:
-    """Класс жилья."""
-    m = re.search(r"класс[:\s]+(бизнес|комфорт\+?|премиум|элит|стандарт|клубн)", text, re.IGNORECASE)
-    if m:
-        return _clean(m.group(1))
-    # Иногда просто написано "Бизнес-класс"
-    m = re.search(r"(бизнес|комфорт\+?|премиум|элит|клубн\w+)\s*[-–]?\s*класс", text, re.IGNORECASE)
-    if m:
-        return _clean(m.group(1))
-    return ""
-
-
 def _extract_lots(text: str) -> str:
-    """Количество лотов."""
+    """Количество квартир из заголовка."""
     m = re.search(r"(\d+)\s*(?:квартир|лот|объект)", text, re.IGNORECASE)
     if m:
         return f"{m.group(1)} квартир"
     return ""
 
 
+def _extract_mortgage(text: str) -> str:
+    """Ставка ипотеки."""
+    m = re.search(r"(?:ипотека|ставка)\s+(?:от\s+)?([\d,\.]+)\s*%", text, re.IGNORECASE)
+    if m:
+        return f"от {m.group(1)}%"
+    if re.search(r"ипотек", text, re.IGNORECASE):
+        return "Да"
+    return ""
+
+
+def _extract_finishing(text: str) -> str:
+    """Отделка."""
+    m = re.search(r"отделка\s*\n?\s*([\w\s]+?)(?:\n|$)", text, re.IGNORECASE)
+    if m:
+        val = _clean(m.group(1))
+        if len(val) < 60:
+            return val
+    return ""
+
+
 def _extract_infrastructure(text: str) -> str:
-    """Инфраструктура."""
+    """Инфраструктура из текста."""
     keywords = [
         "подземный паркинг", "парковка", "детский сад", "школа", "фитнес",
         "бассейн", "закрытый двор", "консьерж", "лобби", "коворкинг",
@@ -127,22 +132,32 @@ def _extract_infrastructure(text: str) -> str:
     return "; ".join(found[:8])
 
 
-def parse_yandex_page(html: str) -> dict:
-    """
-    Парсит страницу ЖК на Яндекс Недвижимости.
-    Возвращает dict с заполненными полями (пустые поля опускаются).
-    """
-    soup = BeautifulSoup(html, "html.parser")
-    text = _get_text(soup)
+def _extract_discount(text: str) -> str:
+    """Акции/скидки."""
+    m = re.search(r"(скидк[аи]\s+(?:до\s+)?[\d]+\s*%[^.\n]{0,80})", text, re.IGNORECASE)
+    if m:
+        return _clean(m.group(1))
+    m = re.search(r"(акци[яи][^.\n]{0,80})", text, re.IGNORECASE)
+    if m:
+        return _clean(m.group(1))
+    return ""
 
+
+def parse_yandex_page(text: str) -> dict:
+    """
+    Парсит innerText страницы ЖК на Яндекс Недвижимости.
+    Принимает text (не HTML) — результат page.evaluate('document.body.innerText').
+    """
     return {
-        "метро":         _extract_metro(text),
-        "цены":          _extract_prices(text),
-        "срок_сдачи":    _extract_deadline(text),
-        "застройщик":    _extract_developer(text),
-        "ипотека":       _extract_mortgage(text),
-        "этажность":     _extract_floors(text),
-        "статус_дома":   _extract_class(text),
-        "наличие_лотов": _extract_lots(text),
+        "метро":          _extract_metro(text),
+        "цены":           _extract_prices(text),
+        "срок_сдачи":     _extract_deadline(text),
+        "застройщик":     _extract_developer(text),
+        "ипотека":        _extract_mortgage(text),
+        "этажность":      _extract_floors(text),
+        "статус_дома":    _extract_class(text),
+        "наличие_лотов":  _extract_lots(text),
         "инфраструктура": _extract_infrastructure(text),
+        "акции":          _extract_discount(text),
+        "отделка":        _extract_finishing(text),
     }

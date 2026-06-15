@@ -134,18 +134,23 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
                     else:
                         print(f"  Сайт: не удалось загрузить")
 
-                # Парсинг Яндекс Недвижимости
+                # Парсинг Яндекс Недвижимости (SPA — берём innerText)
                 yandex_url = proj.get("яндекс_url", "")
                 yandex_data = {}
                 if yandex_url.startswith("http"):
                     print(f"  Парсим Яндекс: {yandex_url}")
                     browser.random_delay()
-                    yandex_html = fetch_with_retry(yandex_url)
-                    if yandex_html:
-                        yandex_data = yandex_parser.parse_yandex_page(yandex_html)
-                        print(f"  Яндекс OK | метро={yandex_data.get('метро') or '—'} | цена={yandex_data.get('цены') or '—'}")
-                    else:
-                        print(f"  Яндекс: не удалось загрузить")
+                    try:
+                        yandex_text = browser.fetch_innertext_sync(
+                            yandex_url, wait_selector="[class*='SiteCard']"
+                        )
+                        if yandex_text and len(yandex_text) > 500:
+                            yandex_data = yandex_parser.parse_yandex_page(yandex_text)
+                            print(f"  Яндекс OK | метро={yandex_data.get('метро') or '—'} | цена={yandex_data.get('цены') or '—'}")
+                        else:
+                            print(f"  Яндекс: страница не загрузилась")
+                    except Exception as e:
+                        print(f"  Яндекс: ошибка {str(e)[:80]}")
 
                 sheets.upsert_raw(ss, name, url, raw_text, raw_site_text, status="OK")
 
