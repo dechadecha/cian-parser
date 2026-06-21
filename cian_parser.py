@@ -98,6 +98,41 @@ _PROMO_NOISE = re.compile(
     re.IGNORECASE,
 )
 
+_TERRITORY_KEYWORDS = [
+    "детские площадки", "спортивные площадки", "места для отдыха",
+    "супермаркет", "рестораны", "коммерческие объекты", "детский сад",
+    "школа", "фитнес", "бассейн", "консьерж", "кладовые", "коворкинг",
+]
+
+
+def _extract_territory_objects(text: str) -> str:
+    """Объекты на территории ЖК — список инфраструктуры из текстового блока."""
+    m = re.search(r"Объекты на территории жилого комплекса\s+(.{0,400}?)(?:Спросите у застройщика|$)", text)
+    chunk = m.group(1) if m else ""
+    found = [kw.capitalize() for kw in _TERRITORY_KEYWORDS if kw in chunk.lower()]
+    return "; ".join(found[:10])
+
+
+def _extract_parking_detail(text: str) -> str:
+    """Тип паркинга из текстового блока: 'Парковка Подземная, гостевая'."""
+    m = re.search(r"Парковка\s+([^\n]{3,60}?)(?:\s+Сдача|\s+Все характеристики|\s+Спросите|$)", text)
+    if m:
+        val = _clean(m.group(1))
+        if val and val.lower() != "парковка":
+            return val
+    return ""
+
+
+def _extract_closed_status(text: str) -> str:
+    """Признаки клубного дома / закрытой территории."""
+    flags = []
+    if re.search(r"закрыт(ая|ой)\s+территор", text, re.IGNORECASE):
+        flags.append("Закрытая территория")
+    if re.search(r"клубн(ый|ого)\s+дом", text, re.IGNORECASE):
+        flags.append("Клубный дом")
+    return "; ".join(flags)
+
+
 def _extract_акции(promo_items: list[str], promo_block: str) -> str:
     """Акции и скидки, без рассрочки и без статистики ЦИАН."""
     found = [
@@ -199,7 +234,8 @@ def parse_cian_page(html: str, project_name: str, циан_url: str, сайт_ur
 
     # ── Инфраструктура ────────────────────────────────────────────────────
     advantages = _dn_all(soup, "AdvantageItem")
-    инфраструктура = "; ".join(advantages)
+    территория = _extract_territory_objects(full_text)
+    инфраструктура = "; ".join(filter(None, ["; ".join(advantages), территория]))
 
     # ── Паркинг / видовые ─────────────────────────────────────────────────
     видовые_паркинг = ""
@@ -207,6 +243,13 @@ def parse_cian_page(html: str, project_name: str, циан_url: str, сайт_ur
         if "паркинг" in d.lower() or "парковк" in d.lower():
             видовые_паркинг = d[:150]
             break
+    if not видовые_паркинг:
+        видовые_паркинг = _extract_parking_detail(full_text)
+
+    # ── Закрытая территория / клубный дом — дописываем к классу ────────────
+    closed_status = _extract_closed_status(full_text)
+    if closed_status:
+        статус_дома = "; ".join(filter(None, [статус_дома, closed_status]))
 
     # УТП заполняется отдельно через fetch_utp.py (Яндекс реклама)
     утп = ""
