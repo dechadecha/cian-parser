@@ -249,8 +249,10 @@ def _run_parser(cmd, gen, project=None, limit=None):
     else:
         if cmd in ("RUN_FULL", "RUN_CIAN"):
             scripts.append(["venv/bin/python3", "-u", "main.py"] + limit_args)
-        if cmd in ("RUN_FULL", "RUN_UTP"):
-            scripts.append(["venv/bin/python3", "-u", "fetch_utp.py"])  # limit не поддерживает
+        # УТП через Яндекс Директ отключено — Яндекс убрал объявления на /search/direct (bids пуст).
+        # Функционал оставлен в fetch_utp.py, RUN_UTP можно вызвать вручную при необходимости.
+        if cmd == "RUN_UTP":
+            scripts.append(["venv/bin/python3", "-u", "fetch_utp.py"])
 
     started    = datetime.now()
     log_lines  = []
