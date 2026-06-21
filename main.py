@@ -155,7 +155,7 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
                 sheets.upsert_raw(ss, name, url, raw_text, raw_site_text, status="OK")
 
                 # Мержим данные ЦИАН + сайт + Яндекс (одинаковые → первое, разные → через ' | ')
-                merge_fields = ["метро", "срок_сдачи", "цены", "ипотека", "рассрочка", "инфраструктура",
+                merge_fields = ["метро", "срок_сдачи", "цены", "ипотека", "рассрочка",
                                 "застройщик", "этажность", "наличие_лотов"]
                 for field in merge_fields:
                     data[field] = site_parser.merge(
@@ -163,6 +163,12 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
                         site_data.get(field, ""),
                         yandex_data.get(field, ""),
                     )
+                # Инфраструктура — дедуп по отдельным пунктам, не по целой строке
+                data["инфраструктура"] = site_parser.merge_infra(
+                    data.get("инфраструктура", ""),
+                    site_data.get("инфраструктура", ""),
+                    yandex_data.get("инфраструктура", ""),
+                )
 
                 sheets.upsert_library(ss, data)
 

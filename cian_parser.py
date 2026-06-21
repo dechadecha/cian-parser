@@ -5,6 +5,7 @@
 
 import re
 from bs4 import BeautifulSoup
+import site_parser
 
 
 def _clean(text: str) -> str:
@@ -235,16 +236,16 @@ def parse_cian_page(html: str, project_name: str, циан_url: str, сайт_ur
     # ── Инфраструктура ────────────────────────────────────────────────────
     advantages = _dn_all(soup, "AdvantageItem")
     территория = _extract_territory_objects(full_text)
-    инфраструктура = "; ".join(filter(None, ["; ".join(advantages), территория]))
+    инфраструктура = site_parser.merge_infra("; ".join(advantages), территория)
 
     # ── Паркинг / видовые ─────────────────────────────────────────────────
     видовые_паркинг = ""
     for d in _dn_all(soup, "DetailedSpecifications"):
         if "паркинг" in d.lower() or "парковк" in d.lower():
-            видовые_паркинг = d[:150]
+            видовые_паркинг = site_parser.format_parking(d[:150])
             break
     if not видовые_паркинг:
-        видовые_паркинг = _extract_parking_detail(full_text)
+        видовые_паркинг = site_parser.format_parking(_extract_parking_detail(full_text))
 
     # ── Закрытая территория / клубный дом — дописываем к классу ────────────
     closed_status = _extract_closed_status(full_text)

@@ -248,6 +248,42 @@ def parse_site_page(html: str) -> dict:
     }
 
 
+def merge_infra(*values: str) -> str:
+    """
+    Мерж списков инфраструктуры (через '; ' или '|') с дедупликацией
+    отдельных пунктов (а не целых строк, как в merge()).
+    """
+    seen = []
+    seen_lower = set()
+    for v in values:
+        for item in re.split(r"[;|]", v or ""):
+            item = item.strip()
+            if item and item.lower() not in seen_lower:
+                seen.append(item)
+                seen_lower.add(item.lower())
+    return "; ".join(seen)
+
+
+def format_parking(raw: str) -> str:
+    """Приводит сырой текст паркинга к виду 'Парковка: подземная, гостевая'."""
+    raw = _clean(raw)
+    raw = re.sub(r"^Парковка\s*:?\s*", "", raw, flags=re.IGNORECASE).strip()
+    if not raw:
+        return ""
+    if "," in raw:
+        parts = [p.strip() for p in raw.split(",")]
+    else:
+        parts = re.split(r"\s+(?=[А-ЯA-Z])", raw)
+    parts = [p.strip().rstrip(".").lower() for p in parts if p.strip()]
+    seen = []
+    for p in parts:
+        if p and p not in seen:
+            seen.append(p)
+    if not seen:
+        return ""
+    return "Парковка: " + ", ".join(seen)
+
+
 def merge(*values: str) -> str:
     """
     Мерж значений из нескольких источников (ЦИАН, сайт, Яндекс и т.д.).
