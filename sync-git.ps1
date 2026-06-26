@@ -1,4 +1,4 @@
-$REPO = "C:\Users\dgdpr\OneDrive\Рабочий стол\Claude_parser"
+$REPO = "D:\Claude_projects\Claude_parser"
 $PAT  = (Get-Content "$REPO\secrets-local.txt" | Select-String "PAT-токен.*: (ghp_\S+)").Matches[0].Groups[1].Value
 
 # Mask sensitive data check before commit
