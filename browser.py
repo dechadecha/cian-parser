@@ -1,7 +1,10 @@
 import asyncio
+import ipaddress
 import os
 import random
+import socket
 import time
+from urllib.parse import urlparse
 from playwright.async_api import async_playwright, Page
 
 try:
@@ -32,6 +35,38 @@ MAX_PROXY_ATTEMPTS = 6
 # Режем их на лету → −70-80% трафика (важно для резидентных прокси с лимитом).
 # Скрипты/XHR НЕ режем — SPA-сайты застройщиков без них не отрендерят данные.
 BLOCKED_RESOURCE_TYPES = {"image", "media", "font", "stylesheet"}
+
+
+class UnsafeUrlError(Exception):
+    pass
+
+
+def _assert_safe_url(url: str):
+    """
+    Защита от SSRF: URL из таблицы могут редактировать люди с доступом
+    к Google Sheets, не только мы. Не даём Playwright сходить на
+    localhost/внутренние сети/облачные метадата-эндпоинты ВПС.
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise UnsafeUrlError(f"Недопустимая схема URL: {url}")
+    host = parsed.hostname
+    if not host:
+        raise UnsafeUrlError(f"Не удалось определить хост: {url}")
+
+    try:
+        ip = ipaddress.ip_address(host)
+        ips = [ip]
+    except ValueError:
+        try:
+            ips = [ipaddress.ip_address(info[4][0]) for info in socket.getaddrinfo(host, None)]
+        except socket.gaierror as e:
+            raise UnsafeUrlError(f"Не удалось разрешить хост {host}: {e}")
+
+    for ip in ips:
+        if (ip.is_private or ip.is_loopback or ip.is_link_local
+                or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+            raise UnsafeUrlError(f"URL ведёт на внутренний/служебный адрес ({host} -> {ip}): {url}")
 
 
 def load_proxies() -> list[dict]:
@@ -141,6 +176,7 @@ async def fetch_page(url: str, wait_selector: str = None, timeout: int = 30000, 
     Бросает исключение только если всё провалилось.
     block_scripts=True — резать JS (для ЦИАН; сайтам застройщиков НЕ ставить).
     """
+    _assert_safe_url(url)
     proxies = load_proxies()
     if not proxies:
         return await _fetch_with_proxy(url, None, wait_selector, timeout, block_scripts)
@@ -215,6 +251,7 @@ async def _fetch_innertext(url: str, proxy: dict | None, wait_selector: str, tim
 
 async def fetch_innertext(url: str, wait_selector: str = None, timeout: int = 30000) -> str:
     """Перебирает прокси и возвращает innerText страницы (для SPA как Яндекс)."""
+    _assert_safe_url(url)
     proxies = load_proxies()
     if not proxies:
         return await _fetch_innertext(url, None, wait_selector, timeout)

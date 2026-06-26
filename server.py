@@ -35,6 +35,21 @@ _lock  = threading.Lock()
 # proc — текущий запущенный subprocess; gen — поколение запуска
 _state = {"proc": None, "gen": 0}
 
+# Rate-limit на /run: не больше RATE_LIMIT_MAX запросов за RATE_LIMIT_WINDOW сек с одного IP.
+RATE_LIMIT_WINDOW = 60
+RATE_LIMIT_MAX    = 5
+_rate_lock  = threading.Lock()
+_rate_hits  = {}  # ip -> [timestamps]
+
+
+def _rate_limited(ip: str) -> bool:
+    now = time.time()
+    with _rate_lock:
+        hits = [t for t in _rate_hits.get(ip, []) if now - t < RATE_LIMIT_WINDOW]
+        hits.append(now)
+        _rate_hits[ip] = hits
+        return len(hits) > RATE_LIMIT_MAX
+
 
 # ── Статус ───────────────────────────────────────────────────
 def _write_status(status, command="", progress="", eta="", log_lines=None):
@@ -350,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _check_secret(self, qs):
-        return qs.get("secret", [""])[0] == SECRET
+        return self.headers.get("X-Auth-Secret", "") == SECRET
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -366,6 +381,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, data)
 
         elif parsed.path == "/run":
+            client_ip = self.client_address[0]
+            if _rate_limited(client_ip):
+                self._send_json(429, {"error": "rate limited", "message": f"Не больше {RATE_LIMIT_MAX} запросов в {RATE_LIMIT_WINDOW}с"})
+                return
+
             cmd = qs.get("cmd", ["RUN_FULL"])[0].upper()
             project = qs.get("project", [""])[0]
             limit_str = qs.get("limit", [""])[0]
@@ -397,7 +417,8 @@ def main():
     # стартовая подчистка осиротевших процессов
     _kill_strays()
     _write_status("IDLE", command="—")
-    server = HTTPServer(("0.0.0.0", PORT), Handler)
+    # Слушаем только localhost — снаружи доступ только через nginx (TLS) на ka.performance360.su
+    server = HTTPServer(("127.0.0.1", PORT), Handler)
     print(f"[{datetime.now():%H:%M:%S}] Сервер запущен на порту {PORT}")
     server.serve_forever()
 

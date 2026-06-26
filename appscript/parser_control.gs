@@ -7,8 +7,9 @@
 // ═══════════════════════════════════════════════════════════════
 
 var PARSER_CFG = {
-  SERVER_RUN    : 'http://158.160.12.44:3010/run?secret=serp_trigger_2026&cmd=',
-  SERVER_STATUS : 'http://158.160.12.44:3010/status?secret=serp_trigger_2026',
+  SERVER_SECRET : 'serp_trigger_2026',
+  SERVER_RUN    : 'https://ka.performance360.su/run?cmd=',
+  SERVER_STATUS : 'https://ka.performance360.su/status',
 
   PARAMS: [
     'Застройщик',
@@ -98,7 +99,10 @@ function _parserRun(cmd, project) {
   var url = PARSER_CFG.SERVER_RUN + cmd + '&spreadsheet_id=' + ss.getId();
   if (project) url += '&project=' + encodeURIComponent(project);
   try {
-    var resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    var resp = UrlFetchApp.fetch(url, {
+      muteHttpExceptions: true,
+      headers: { 'X-Auth-Secret': PARSER_CFG.SERVER_SECRET },
+    });
     var data = JSON.parse(resp.getContentText());
     if (data.ok) {
       ss.toast(data.message || ('Команда «' + cmd + '» принята.'), '🤖 Парсер запущен', 6);
@@ -120,7 +124,10 @@ function _parserRun(cmd, project) {
 // объект статуса.
 function parserStatusFetch() {
   try {
-    var resp = UrlFetchApp.fetch(PARSER_CFG.SERVER_STATUS, { muteHttpExceptions: true });
+    var resp = UrlFetchApp.fetch(PARSER_CFG.SERVER_STATUS, {
+      muteHttpExceptions: true,
+      headers: { 'X-Auth-Secret': PARSER_CFG.SERVER_SECRET },
+    });
     var code = resp.getResponseCode();
     if (code !== 200) return { error: 'HTTP ' + code };
     return JSON.parse(resp.getContentText());
