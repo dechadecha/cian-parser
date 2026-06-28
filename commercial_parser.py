@@ -126,6 +126,7 @@ def _extract_description(text: str) -> str:
 
 def parse_commercial_page(text: str, project_name: str, циан_url: str, сайт_url: str = "") -> dict:
     """Парсит innerText страницы коммерческого объекта на ЦИАН."""
+    text = text.replace("\xa0", " ")  # неразрывный пробел → обычный
     parking = _extract_parking(text)
     tech = _extract_tech_specs(text)
     area = _extract_area(text)

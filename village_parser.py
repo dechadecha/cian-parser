@@ -51,18 +51,32 @@ def _extract_roads(text: str) -> str:
     """Шоссе + км до МКАД — аналог метро для загородки."""
     roads = re.findall(r"([\w\-]+(?:ское|шоссе)?),\s*(\d+)\s*км до МКАД", text)
     if roads:
-        return "; ".join(f"{r[0]}, {r[1]} км до МКАД" for r in roads[:3])
+        seen, unique = set(), []
+        for name, km in roads:
+            key = f"{name}_{km}"
+            if key not in seen:
+                seen.add(key)
+                unique.append(f"{name}, {km} км до МКАД")
+        return "; ".join(unique[:3])
     return ""
 
 
+_INFRA_NOISE = re.compile(
+    r"^(Школы|Детские сады|Поликлиники|Продукт\.|Кафе|Спутник|Схема|slide\s|Инфраструктура$)",
+    re.IGNORECASE,
+)
+
+
 def _extract_infrastructure(text: str) -> str:
-    m = re.search(
-        r"Инфраструктура\n(.*?)(?:Канализация:|О коттеджном|О застройщике|Ближайшие КП|$)",
-        text, re.DOTALL
-    )
-    if not m:
+    # Берём блок между последним вхождением "Инфраструктура\n" и коммуникациями
+    matches = list(re.finditer(r"Инфраструктура\n", text))
+    if not matches:
         return ""
-    items = [_clean(l) for l in m.group(1).splitlines() if 2 < len(_clean(l)) < 60]
+    start = matches[-1].end()
+    end_m = re.search(r"Канализация:|О коттеджном|О застройщике|Ближайшие КП", text[start:])
+    block = text[start: start + end_m.start()] if end_m else text[start: start + 1000]
+    items = [_clean(l) for l in block.splitlines()
+             if 2 < len(_clean(l)) < 60 and not _INFRA_NOISE.search(_clean(l))]
     return "; ".join(items[:12])
 
 
@@ -82,8 +96,11 @@ def _extract_utilities(text: str) -> str:
     return "; ".join(parts)
 
 
+_SLIDE_NOISE = re.compile(r"^slide\s+\d+", re.IGNORECASE)
+
+
 def _extract_features(text: str) -> str:
-    """Особенности из карусели — дедуплицируем повторы."""
+    """Особенности из карусели — дедуплицируем повторы и режем мусор."""
     m = re.search(
         r"Чем интересен этот посёлок\?\s*\n(.*?)(?:Объекты в посёлке|На карте|Как узнать|$)",
         text, re.DOTALL
@@ -93,18 +110,19 @@ def _extract_features(text: str) -> str:
     seen, items = set(), []
     for line in m.group(1).splitlines():
         line = _clean(line)
-        if line and len(line) > 3 and line not in seen:
+        if line and len(line) > 3 and line not in seen and not _SLIDE_NOISE.match(line):
             seen.add(line)
             items.append(line)
     return "; ".join(items[:8])
 
 
 def _extract_developer(text: str) -> str:
-    # "[Имя]\nЗАСТРОЙЩИК"
-    m = re.search(r"\n([\w\s«»\"\-\.]{3,80})\n+ЗАСТРОЙЩИК", text)
+    # "[Имя]\nЗАСТРОЙЩИК" — [^\n] чтобы не захватывать несколько строк
+    m = re.search(r"\n([^\n]{3,80})\n+ЗАСТРОЙЩИК", text)
     if m:
         val = _clean(m.group(1))
-        if 3 < len(val) < 80:
+        # Отсекаем служебные строки навигации
+        if 3 < len(val) < 80 and "описание" not in val.lower() and "посёлка" not in val.lower():
             return val
     # "«Группа MDI» — надежный застройщик"
     m = re.search(r"«([^»]{3,60})»\s*[—–\-]\s*(?:надёжный|крупный|девелопер|застройщик)", text, re.IGNORECASE)
@@ -125,6 +143,7 @@ def _extract_description(text: str) -> str:
 
 def parse_village_page(text: str, project_name: str, циан_url: str, сайт_url: str = "") -> dict:
     """Парсит innerText страницы КП/участка на ЦИАН."""
+    text = text.replace("\xa0", " ")  # неразрывный пробел → обычный
     features = _extract_features(text)
     utilities = _extract_utilities(text)
     видовые = "; ".join(filter(None, [features, utilities]))
