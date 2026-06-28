@@ -63,13 +63,19 @@ def _extract_metro(text: str) -> str:
 
 
 def _extract_parking(text: str) -> str:
-    m = re.search(
-        r"Парковка\s*\n([\s\S]{0,300}?)(?:\nИнфраструктура|\nТехнические|\nДоступ в здание|$)",
-        text
-    )
-    if not m:
+    """Ищем последнее вхождение блока Парковка — оно содержит тип (Подземная/Наземная),
+    а не первое которое может идти рядом с ценами."""
+    matches = list(re.finditer(r"Парковка\n", text))
+    if not matches:
         return ""
-    lines = [_clean(l) for l in m.group(1).splitlines() if 2 < len(_clean(l)) < 80]
+    start = matches[-1].end()
+    block = text[start: start + 400]
+    end_m = re.search(r"\nИнфраструктура|\nТехнические|\nДоступ в здание|\nСообщить", block)
+    if end_m:
+        block = block[:end_m.start()]
+    _PARKING_NOISE = re.compile(r"стоимость|офисы|официальный|показать|вход|₽", re.IGNORECASE)
+    lines = [_clean(l) for l in block.splitlines()
+             if 2 < len(_clean(l)) < 80 and not _PARKING_NOISE.search(_clean(l))]
     return "; ".join(lines[:4])
 
 
@@ -97,10 +103,13 @@ def _extract_tech_specs(text: str) -> str:
         return ""
     lines = [_clean(l) for l in m.group(1).splitlines() if _clean(l)]
     pairs = []
+    _VALUE_WORDS = {"нет", "да", "есть", "вторая", "первая", "третья"}
     i = 0
     while i < len(lines) - 1:
         key, val = lines[i], lines[i + 1]
-        if len(key) > 2 and not re.match(r"^\d", key) and len(key) < 60:
+        is_key = (len(key) > 4 and not re.match(r"^\d", key)
+                  and len(key) < 60 and key.lower() not in _VALUE_WORDS)
+        if is_key:
             pairs.append(f"{key}: {val}")
             i += 2
         else:
@@ -110,8 +119,14 @@ def _extract_tech_specs(text: str) -> str:
 
 def _extract_representative(text: str) -> str:
     """Официальный представитель = управляющая компания / застройщик."""
-    m = re.search(r"Официальный представитель\s*\n([\w\s«»\-\.\"]{3,80})", text)
-    return _clean(m.group(1)) if m else ""
+    # Между заголовком и именем бывает пустая строка " \n"
+    m = re.search(r"Официальный представитель\s*\n[\s]*([^\n]{3,80})", text)
+    if m:
+        val = _clean(m.group(1))
+        # Отсекаем служебный текст типа "Хотите стать официальным"
+        if "хотите" not in val.lower():
+            return val
+    return ""
 
 
 def _extract_description(text: str) -> str:
