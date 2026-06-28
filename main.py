@@ -15,8 +15,29 @@ import traceback
 import sheets
 import browser
 import cian_parser
+import village_parser
+import commercial_parser
 import site_parser
 import yandex_parser
+
+# URL-паттерны для роутинга на нужный парсер ЦИАН
+_VILLAGE_PATTERNS = ("kottedzhnyj-poselok", "zemelnyy-uchastok")
+_COMMERCIAL_PATTERNS = (
+    "biznes-centr", "torgovyy-centr", "torgovyy-kompleks",
+    "skladskoy-kompleks", "ofisno-skladskoy-kompleks",
+    "proizvodstvenno-skladskoy-kompleks",
+)
+
+
+def _url_type(url: str) -> str:
+    """Определяет тип объекта по URL ЦИАН."""
+    for pat in _VILLAGE_PATTERNS:
+        if pat in url:
+            return "village"
+    for pat in _COMMERCIAL_PATTERNS:
+        if pat in url:
+            return "commercial"
+    return "zhk"
 
 PIDFILE = "/tmp/cian_parser.pid"
 
@@ -106,18 +127,42 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
         print(f"\n[{i}/{len(projects)}] {name}")
         print(f"  {url}")
 
-        html = fetch_with_retry(url, wait_selector=CIAN_READY_SELECTOR, block_scripts=True)
+        obj_type = _url_type(url)
+        print(f"  тип: {obj_type}")
 
-        if html is None:
+        if obj_type == "zhk":
+            html = fetch_with_retry(url, wait_selector=CIAN_READY_SELECTOR, block_scripts=True)
+            cian_text = None
+        else:
+            # КП и коммерция — SPA, берём innerText (JS нужен)
+            html = None
+            try:
+                cian_text = browser.fetch_innertext_sync(url)
+                if not cian_text or len(cian_text) < 500:
+                    cian_text = None
+            except Exception as e:
+                print(f"  ⚠️  innerText ошибка: {str(e)[:80]}")
+                cian_text = None
+
+        page_ok = (html is not None) if obj_type == "zhk" else (cian_text is not None)
+
+        if not page_ok:
             print(f"  SKIP — не удалось загрузить страницу")
             skipped.append(name)
             sheets.upsert_raw(ss, name, url, "", "", status="SKIP")
         else:
             try:
                 from bs4 import BeautifulSoup
-                raw_text = BeautifulSoup(html, "html.parser").get_text(" ")[:8000]
 
-                data = cian_parser.parse_cian_page(html, name, url, proj.get("сайт_url", ""))
+                if obj_type == "zhk":
+                    raw_text = BeautifulSoup(html, "html.parser").get_text(" ")[:8000]
+                    data = cian_parser.parse_cian_page(html, name, url, proj.get("сайт_url", ""))
+                elif obj_type == "village":
+                    raw_text = cian_text[:8000]
+                    data = village_parser.parse_village_page(cian_text, name, url, proj.get("сайт_url", ""))
+                else:  # commercial
+                    raw_text = cian_text[:8000]
+                    data = commercial_parser.parse_commercial_page(cian_text, name, url, proj.get("сайт_url", ""))
 
                 # Парсинг сайта застройщика
                 site_url = proj.get("сайт_url", "")
