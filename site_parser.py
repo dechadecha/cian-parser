@@ -357,6 +357,43 @@ def merge_floors(*values: str) -> str:
     return " | ".join(kept)
 
 
+_STOP_WORDS = {"с", "и", "в", "на", "от", "до", "по", "для", "к", "у", "о"}
+
+
+def merge_features(*values: str) -> str:
+    """
+    Мерж списков характеристик (видовые/паркинг и т.п.) по отдельным пунктам
+    с нечёткой дедупликацией: пункты, совпадающие по ≥70% значимых слов
+    (по основам слов — «подземный»/«подземная» считаются одним словом),
+    считаются дублями — остаётся самый подробный (длинный) вариант.
+    """
+    def _stems(text: str) -> set:
+        words = re.findall(r"[а-яёa-z0-9]+", text.lower())
+        return {w[:6] for w in words if w not in _STOP_WORDS}
+
+    kept = []  # (stems, text)
+    for v in values:
+        for part in re.split(r"[|;]", v or ""):
+            part = _clean(part)
+            if not part:
+                continue
+            stems = _stems(part)
+            if not stems:
+                continue
+            dup_i = None
+            for i, (ks, _) in enumerate(kept):
+                inter = len(stems & ks)
+                smaller = min(len(stems), len(ks)) or 1
+                if inter / smaller >= 0.7:
+                    dup_i = i
+                    break
+            if dup_i is None:
+                kept.append((stems, part))
+            elif len(part) > len(kept[dup_i][1]):
+                kept[dup_i] = (stems, part)
+    return "; ".join(t for _, t in kept)
+
+
 def merge_metro(*values: str) -> str:
     """
     Мерж метро из разных источников с дедупликацией по станции:

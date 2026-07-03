@@ -232,8 +232,8 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started):
                     r.get("видовые",""), r.get("технические",""),
                     r.get("паркинг",""), отделка_haiku, планировки_haiku,
                 ]))
-                инфра   = _sp.merge_infra(_cur(10), r.get("инфраструктура",""))   # K
-                видовые = _sp.merge(_cur(11), видовые_haiku)                       # L
+                инфра   = _sp.merge_features(_cur(10), r.get("инфраструктура",""))  # K
+                видовые = _sp.merge_features(_cur(11), видовые_haiku)               # L
                 метро   = _sp.merge_metro(_cur(12), r.get("метро",""))             # M
                 статус  = _sp.merge(_cur(13), r.get("статус",""))                  # N
                 акции   = _sp.merge(_cur(14), r.get("акции",""))                   # O
