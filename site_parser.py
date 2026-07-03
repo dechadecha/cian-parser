@@ -302,7 +302,8 @@ def merge(*values: str) -> str:
 def merge_mortgage(*values: str) -> str:
     """
     Мерж ипотеки: если хоть в одном источнике есть ставка (цифры) —
-    голые «Да» выкидываем. «Да | от 3,9%» → «от 3,9%».
+    голые «Да» выкидываем. Каждый вариант со ставкой пишем с префиксом
+    «Ипотека», без дублей слова: «Да | от 3,9%» → «Ипотека от 3,9%».
     """
     with_rate, plain = [], []
     for v in values:
@@ -310,6 +311,9 @@ def merge_mortgage(*values: str) -> str:
         if not v:
             continue
         if re.search(r"\d", v):
+            # убираем уже имеющийся префикс, чтобы не было «Ипотека Ипотека от 3,9%»
+            v = re.sub(r"^ипотека[:\s]*", "", v, flags=re.IGNORECASE).strip()
+            v = f"Ипотека {v}"
             if v not in with_rate:
                 with_rate.append(v)
         elif v not in plain:
