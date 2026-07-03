@@ -206,6 +206,16 @@ def _extract_reliability(text: str) -> str:
     return "; ".join(flags)
 
 
+def _plural_dom(n: int) -> str:
+    if 11 <= n % 100 <= 14:
+        return "домов"
+    if n % 10 == 1:
+        return "дом"
+    if 2 <= n % 10 <= 4:
+        return "дома"
+    return "домов"
+
+
 def _extract_developer_profile(text: str) -> str:
     """Портрет застройщика: стаж, сдано, строит, рейтинг."""
     parts = []
@@ -214,10 +224,12 @@ def _extract_developer_profile(text: str) -> str:
         parts.append(f"с {m.group(1)} г.")
     m = re.search(r"Сдал\s+(\d+)\s+дом\w*\s+в\s+(\d+)\s+ЖК", text)
     if m:
-        parts.append(f"сдал {m.group(1)} домов в {m.group(2)} ЖК")
+        n = int(m.group(1))
+        parts.append(f"сдал {n} {_plural_dom(n)} в {m.group(2)} ЖК")
     m = re.search(r"Строит\s+(\d+)\s+дом\w*\s+в\s+(\d+)\s+ЖК", text)
     if m:
-        parts.append(f"строит {m.group(1)} домов в {m.group(2)} ЖК")
+        n = int(m.group(1))
+        parts.append(f"строит {n} {_plural_dom(n)} в {m.group(2)} ЖК")
     m = re.search(r"([\d],[\d])\s+Надежный", text)
     if m:
         parts.append(f"рейтинг {m.group(1)}")

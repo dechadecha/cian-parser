@@ -297,3 +297,21 @@ def merge(*values: str) -> str:
         if v and v not in seen:
             seen.append(v)
     return " | ".join(seen)
+
+
+def merge_mortgage(*values: str) -> str:
+    """
+    Мерж ипотеки: если хоть в одном источнике есть ставка (цифры) —
+    голые «Да» выкидываем. «Да | от 3,9%» → «от 3,9%».
+    """
+    with_rate, plain = [], []
+    for v in values:
+        v = (v or "").strip()
+        if not v:
+            continue
+        if re.search(r"\d", v):
+            if v not in with_rate:
+                with_rate.append(v)
+        elif v not in plain:
+            plain.append(v)
+    return " | ".join(with_rate if with_rate else plain)
