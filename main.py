@@ -202,7 +202,7 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
                 sheets.upsert_raw(ss, name, url, raw_text, raw_site_text, status="OK")
 
                 # Мержим данные ЦИАН + сайт + Яндекс (одинаковые → первое, разные → через ' | ')
-                merge_fields = ["метро", "срок_сдачи", "цены", "рассрочка",
+                merge_fields = ["срок_сдачи", "цены", "рассрочка",
                                 "застройщик", "наличие_лотов"]
                 for field in merge_fields:
                     data[field] = site_parser.merge(
@@ -210,6 +210,12 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
                         site_data.get(field, ""),
                         yandex_data.get(field, ""),
                     )
+                # Метро: дедупликация по станциям (разные формулировки одной станции)
+                data["метро"] = site_parser.merge_metro(
+                    data.get("метро", ""),
+                    site_data.get("метро", ""),
+                    yandex_data.get("метро", ""),
+                )
                 # Этажность: дубли одного диапазона в разных формулировках схлопываем
                 data["этажность"] = site_parser.merge_floors(
                     data.get("этажность", ""),

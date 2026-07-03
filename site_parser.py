@@ -357,6 +357,37 @@ def merge_floors(*values: str) -> str:
     return " | ".join(kept)
 
 
+def merge_metro(*values: str) -> str:
+    """
+    Мерж метро из разных источников с дедупликацией по станции:
+    «Владыкино, 17 мин.» и «м. Владыкино 4 мин пешком...» — одна станция,
+    оставляем самый подробный (длинный) вариант. Прочее (ТТК/МКАД) сохраняем.
+    """
+    kept, order = {}, []
+    # Разделители: | и ; всегда, запятая — только перед новой станцией/ТТК
+    # («…4 мин пешком, 15 мин на транспорте» через запятую резать нельзя)
+    _split_re = r"[|;]|,(?=\s*(?:м\.|МЦК|МЦД|\d+\s*минут?\s+до))"
+    for v in values:
+        for part in re.split(_split_re, v or ""):
+            part = _clean(part)
+            if not part:
+                continue
+            m = re.match(r"(?:м\.\s*|МЦК\s*|МЦД\s*)?([А-ЯЁа-яё][А-ЯЁа-яё\- ]{2,30}?)\s*,?\s*\d", part)
+            key = m.group(1).strip().lower() if m else part.lower()
+            # Дубли и по пересечению слов: «ботаническая владыкино» = «владыкино»
+            # (артефакт склейки двух станций старым Яндекс-регэкспом)
+            words = set(key.split())
+            match_key = key if key in kept else next(
+                (k for k in order if words & set(k.split())), None)
+            if match_key is not None:
+                if len(part) > len(kept[match_key]):
+                    kept[match_key] = part
+            else:
+                kept[key] = part
+                order.append(key)
+    return "; ".join(kept[k] for k in order)
+
+
 def merge_mortgage(*values: str) -> str:
     """
     Мерж ипотеки: если хоть в одном источнике есть ставка (цифры) —
