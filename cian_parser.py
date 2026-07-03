@@ -359,7 +359,15 @@ def parse_cian_page(html: str, project_name: str, циан_url: str, сайт_ur
     акции = _extract_акции(promo_items, promo_block)
 
     # ── Инфраструктура ────────────────────────────────────────────────────
-    advantages = _dn_all(soup, "AdvantageItem")
+    # Заголовки фотоальбомов ЦИАН («Особенности комплекса») выглядят как
+    # AdvantageItem, но инфраструктурой не являются — фильтруем.
+    _ALBUM_TITLES = {
+        "отделка", "парковка", "внутренний двор", "парки", "архитектура",
+        "входная группа", "лифт", "лобби", "фасад", "благоустройство",
+        "генплан", "ход строительства", "детская площадка",
+    }
+    advantages = [a for a in _dn_all(soup, "AdvantageItem")
+                  if a.lower().strip() not in _ALBUM_TITLES]
     территория = _extract_territory_objects(full_text)
     инфраструктура = site_parser.merge_infra("; ".join(advantages), территория)
 
