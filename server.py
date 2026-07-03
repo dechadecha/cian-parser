@@ -221,13 +221,16 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started):
                 def _cur(idx):
                     return cur_row[idx].strip() if len(cur_row) > idx else ""
 
-                # Отделка идёт в L к видовым (Q — ручные комментарии, НЕ трогаем)
+                # Отделка и планировки идут в L к видовым (Q — ручные комментарии, НЕ трогаем)
                 отделка_haiku = r.get("отделка", "")
                 if отделка_haiku:
                     отделка_haiku = "Отделка: " + отделка_haiku
+                планировки_haiku = r.get("планировки", "")
+                if планировки_haiku:
+                    планировки_haiku = "Планировки: " + планировки_haiku
                 видовые_haiku = " | ".join(filter(None, [
                     r.get("видовые",""), r.get("технические",""),
-                    r.get("паркинг",""), отделка_haiku,
+                    r.get("паркинг",""), отделка_haiku, планировки_haiku,
                 ]))
                 инфра   = _sp.merge_infra(_cur(10), r.get("инфраструктура",""))   # K
                 видовые = _sp.merge(_cur(11), видовые_haiku)                       # L
