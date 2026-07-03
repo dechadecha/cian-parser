@@ -124,6 +124,106 @@ def _extract_parking_detail(text: str) -> str:
     return ""
 
 
+def _extract_tech_specs(text: str) -> str:
+    """Тип дома, потолки, лифты, отделка — из блока характеристик."""
+    parts = []
+    m = re.search(r"Тип дома\s+([\w\-]+(?:\s*-\s*\w+)?)", text)
+    if m and "дом" not in m.group(1).lower():
+        parts.append(f"Тип дома: {m.group(1)}")
+    m = re.search(r"Потолки\s+([\d,]+\s*м)", text)
+    if m:
+        parts.append(f"Потолки: {m.group(1)}")
+    m = re.search(r"Кол-во лифтов\s+(\d+)", text)
+    if m:
+        parts.append(f"Лифтов: {m.group(1)}")
+    m = re.search(r"Отделка\s+((?:Без отделки|С отделкой|Чистовая|Предчистовая|White box|Черновая)[^А-Я]{0,20})", text, re.IGNORECASE)
+    if m:
+        parts.append(f"Отделка: {_clean(m.group(1))}")
+    return "; ".join(parts)
+
+
+def _extract_price_analytics(text: str) -> str:
+    """Аналитика ЦИАН: средние цены, динамика, темп продаж."""
+    parts = []
+    m = re.search(r"Средняя цена за квартиру\s+([\d,]+\s*млн\s*₽)", text)
+    if m:
+        parts.append(f"Ср. за квартиру: {m.group(1)}")
+    m = re.search(r"Средняя цена м²\s+([\d\s]+₽/м²)", text)
+    if m:
+        parts.append(f"Ср. м²: {_clean(m.group(1))}")
+    m = re.search(r"Изменение цены м² за полгода\s+([\-+]?[\d,]+%)", text)
+    if m:
+        parts.append(f"Изм. м² за полгода: {m.group(1)}")
+    elif (m := re.search(r"Цены (выросли|снизились) на ([\d,]+%)\s*за полгода", text)):
+        sign = "+" if m.group(1) == "выросли" else "-"
+        parts.append(f"Цены за полгода: {sign}{m.group(2)}")
+    m = re.search(r"продаётся\s+(\d+)\s+квартир\w*\s+в\s+месяц", text)
+    if m:
+        parts.append(f"Темп продаж: ~{m.group(1)} кв./мес")
+    return "; ".join(parts)
+
+
+def _extract_lot_totals(text: str) -> str:
+    """Итоги: всего квартир в ЖК, от застройщика, от агентов."""
+    parts = []
+    m = re.search(r"Всего\s+(\d+)\s+кв\.?\s*(?:и апарт\.?)?\s*в ЖК", text)
+    if m:
+        parts.append(f"Всего в ЖК: {m.group(1)}")
+    m = re.search(r"(\d+)\s+квартир от застройщика", text)
+    if m:
+        parts.append(f"От застройщика: {m.group(1)}")
+    m = re.search(r"(\d+)\s+кв\.?\s*(?:и апарт\.?)?\s*продают\s+агенты", text)
+    if m:
+        parts.append(f"От агентов/собств.: {m.group(1)}")
+    return "; ".join(parts)
+
+
+def _extract_queue_deadlines(text: str) -> str:
+    """Сроки сдачи по корпусам: 'Корпус 1 Сдан в 3 кв. 2024'."""
+    pairs = re.findall(r"Корпус\s+(\d+)\s+(Сдан[а]?(?:\s+в)?|Сдача в)\s+(\d\s*кв\.\s*\d{4})", text)
+    if not pairs:
+        return ""
+    seen, items = set(), []
+    for num, status, date in pairs:
+        key = f"{num}_{date}"
+        if key in seen:
+            continue
+        seen.add(key)
+        verb = "сдан" if "Сдан" in status else "сдача"
+        items.append(f"корп.{num} {verb} {_clean(date)}")
+    return "; ".join(items[:8])
+
+
+def _extract_reliability(text: str) -> str:
+    """Эскроу / не банкрот — аргументы надёжности (без 'проверено наш.дом.рф')."""
+    flags = []
+    if re.search(r"Эскроу-счета во всех корпусах", text, re.IGNORECASE):
+        flags.append("Эскроу во всех корпусах")
+    elif re.search(r"[Ээ]скроу", text):
+        flags.append("Эскроу")
+    if re.search(r"[Зз]астройщик не банкрот", text):
+        flags.append("Не банкрот")
+    return "; ".join(flags)
+
+
+def _extract_developer_profile(text: str) -> str:
+    """Портрет застройщика: стаж, сдано, строит, рейтинг."""
+    parts = []
+    m = re.search(r"Работает с\s+(\d{4})\s+года", text)
+    if m:
+        parts.append(f"с {m.group(1)} г.")
+    m = re.search(r"Сдал\s+(\d+)\s+дом\w*\s+в\s+(\d+)\s+ЖК", text)
+    if m:
+        parts.append(f"сдал {m.group(1)} домов в {m.group(2)} ЖК")
+    m = re.search(r"Строит\s+(\d+)\s+дом\w*\s+в\s+(\d+)\s+ЖК", text)
+    if m:
+        parts.append(f"строит {m.group(1)} домов в {m.group(2)} ЖК")
+    m = re.search(r"([\d],[\d])\s+Надежный", text)
+    if m:
+        parts.append(f"рейтинг {m.group(1)}")
+    return ", ".join(parts)
+
+
 def _extract_closed_status(text: str) -> str:
     """Признаки клубного дома / закрытой территории."""
     flags = []
@@ -152,10 +252,16 @@ def _extract_акции(promo_items: list[str], promo_block: str) -> str:
 def parse_cian_page(html: str, project_name: str, циан_url: str, сайт_url: str = "") -> dict:
     soup = BeautifulSoup(html, "html.parser")
 
+    full_text = soup.get_text(" ")
+
     # ── Цена (одно поле) ───────────────────────────────────────────────────
     price_block = _dn(soup, "Price")
     # "16,34–74,25 млн ₽ 452 300–710 000 ₽/м²"
     цены = _clean(price_block)
+    # Аналитика ЦИАН (ср. цены, динамика, темп продаж) — с отступом от основной цены
+    analytics = _extract_price_analytics(full_text)
+    if analytics:
+        цены = f"{цены}\n\n{analytics}" if цены else analytics
 
     # ── Застройщик ────────────────────────────────────────────────────────
     застройщик = _dn(soup, "BasicInfoLink")
@@ -174,6 +280,10 @@ def parse_cian_page(html: str, project_name: str, циан_url: str, сайт_ur
         m = re.search(r"Сдача\s+([\d–\-]+)", spec)
         if m:
             срок_сдачи = m.group(1)
+    # Детализация по корпусам/очередям
+    queues = _extract_queue_deadlines(full_text)
+    if queues:
+        срок_сдачи = f"{срок_сдачи}\n{queues}" if срок_сдачи else queues
 
     # ── Класс / статус ────────────────────────────────────────────────────
     статус_дома = ""
@@ -185,7 +295,6 @@ def parse_cian_page(html: str, project_name: str, циан_url: str, сайт_ur
     # ── Метро + время ─────────────────────────────────────────────────────
     # ЦИАН кладёт время в адресную строку: "м. Владыкино 17 мин."
     метро = ""
-    full_text = soup.get_text(" ")
     m = re.search(r"м\.\s*([\w\s\-]{3,30}?)\s+(\d+)\s*мин", full_text)
     if m:
         station = _clean(m.group(1)).rstrip(",—–-").strip()
@@ -208,6 +317,10 @@ def parse_cian_page(html: str, project_name: str, циан_url: str, сайт_ur
         header = _dn(soup, "OffersHeader")
         m = re.search(r"(\d+)\s*(?:квартир|лот)", header)
         наличие_лотов = f"{m.group(1)} квартир" if m else ""
+    # Итоги: всего в ЖК / от застройщика / от агентов
+    lot_totals = _extract_lot_totals(full_text)
+    if lot_totals:
+        наличие_лотов = f"{наличие_лотов}\n{lot_totals}" if наличие_лотов else lot_totals
 
     # ── Этажность + корпуса ───────────────────────────────────────────────
     этажность = _extract_этажность(soup)
@@ -246,11 +359,24 @@ def parse_cian_page(html: str, project_name: str, циан_url: str, сайт_ur
             break
     if not видовые_паркинг:
         видовые_паркинг = site_parser.format_parking(_extract_parking_detail(full_text))
+    # Тех.характеристики: тип дома, потолки, лифты, отделка
+    tech = _extract_tech_specs(full_text)
+    if tech:
+        видовые_паркинг = f"{видовые_паркинг}; {tech}" if видовые_паркинг else tech
 
     # ── Закрытая территория / клубный дом — дописываем к классу ────────────
     closed_status = _extract_closed_status(full_text)
     if closed_status:
         статус_дома = "; ".join(filter(None, [статус_дома, closed_status]))
+    # Надёжность: эскроу / не банкрот
+    reliability = _extract_reliability(full_text)
+    if reliability:
+        статус_дома = "; ".join(filter(None, [статус_дома, reliability]))
+
+    # ── Портрет застройщика (стаж, сдано, строит, рейтинг) ────────────────
+    profile = _extract_developer_profile(full_text)
+    if profile and застройщик:
+        застройщик = f"{застройщик} ({profile})"
 
     # УТП заполняется отдельно через fetch_utp.py (Яндекс реклама)
     утп = ""
