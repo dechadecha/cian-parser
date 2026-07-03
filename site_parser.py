@@ -299,6 +299,32 @@ def merge(*values: str) -> str:
     return " | ".join(seen)
 
 
+def merge_floors(*values: str) -> str:
+    """
+    Мерж этажности: «Этажность 5–31, 5 корпусов» и «Этажность от 5 до 31» —
+    одно и то же. Если числа нового значения уже покрыты ранее взятым —
+    пропускаем (оставляя самый информативный первый вариант).
+    """
+    kept, kept_digits = [], []
+    for v in values:
+        v = (v or "").strip()
+        if not v:
+            continue
+        digits = set(re.findall(r"\d+", v))
+        # уже покрыто более информативным (или равным, но не короче) значением
+        if any(digits < d or (digits == d and len(v) <= len(k))
+               for k, d in zip(kept, kept_digits)):
+            continue
+        # новое значение шире/информативнее — выкидываем покрытые им старые
+        pairs = [(k, d) for k, d in zip(kept, kept_digits)
+                 if not (d < digits or (d == digits and len(k) < len(v)))]
+        kept = [k for k, _ in pairs]
+        kept_digits = [d for _, d in pairs]
+        kept.append(v)
+        kept_digits.append(digits)
+    return " | ".join(kept)
+
+
 def merge_mortgage(*values: str) -> str:
     """
     Мерж ипотеки: если хоть в одном источнике есть ставка (цифры) —

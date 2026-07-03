@@ -201,13 +201,19 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
 
                 # Мержим данные ЦИАН + сайт + Яндекс (одинаковые → первое, разные → через ' | ')
                 merge_fields = ["метро", "срок_сдачи", "цены", "рассрочка",
-                                "застройщик", "этажность", "наличие_лотов"]
+                                "застройщик", "наличие_лотов"]
                 for field in merge_fields:
                     data[field] = site_parser.merge(
                         data.get(field, ""),
                         site_data.get(field, ""),
                         yandex_data.get(field, ""),
                     )
+                # Этажность: дубли одного диапазона в разных формулировках схлопываем
+                data["этажность"] = site_parser.merge_floors(
+                    data.get("этажность", ""),
+                    site_data.get("этажность", ""),
+                    yandex_data.get("этажность", ""),
+                )
                 # Ипотека: ставка приоритетнее голого «Да»
                 data["ипотека"] = site_parser.merge_mortgage(
                     data.get("ипотека", ""),
