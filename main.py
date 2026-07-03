@@ -173,7 +173,9 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
                     browser.random_delay()
                     site_html = fetch_with_retry(site_url)
                     if site_html:
-                        raw_site_text = BeautifulSoup(site_html, "html.parser").get_text(" ")[:8000]
+                        raw_site_text = site_parser.clean_raw_text(
+                            BeautifulSoup(site_html, "html.parser").get_text(" ")
+                        )[:8000]
                         site_data = site_parser.parse_site_page(site_html)
                         print(f"  Сайт OK | метро={site_data.get('метро') or '—'} | сдача={site_data.get('срок_сдачи') or '—'}")
                     else:
