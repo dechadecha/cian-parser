@@ -34,7 +34,9 @@ MAX_PROXY_ATTEMPTS = 6
 # Экономия трафика: эти типы ресурсов не нужны для парсинга текста.
 # Режем их на лету → −70-80% трафика (важно для резидентных прокси с лимитом).
 # Скрипты/XHR НЕ режем — SPA-сайты застройщиков без них не отрендерят данные.
-BLOCKED_RESOURCE_TYPES = {"image", "media", "font", "stylesheet"}
+# CSS тоже НЕ режем: SPA-роутеры (напр. gk-osnova.ru) при упавшем stylesheet
+# падают в 404-заглушку вместо контента; сами CSS лёгкие.
+BLOCKED_RESOURCE_TYPES = {"image", "media", "font"}
 
 
 class UnsafeUrlError(Exception):
@@ -159,6 +161,15 @@ async def _fetch_with_proxy(url: str, proxy: dict | None, wait_selector: str, ti
             else:
                 try:
                     await page.wait_for_load_state("networkidle", timeout=15000)
+                except Exception:
+                    pass
+                # SPA-сайты (напр. gk-osnova.ru) сначала рисуют 404-заглушку,
+                # контент дорисовывает JS. Ждём пока текст страницы вырастет.
+                try:
+                    await page.wait_for_function(
+                        "document.body && document.body.innerText.length > 3000",
+                        timeout=15000,
+                    )
                 except Exception:
                     pass
             await page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
