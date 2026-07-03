@@ -360,6 +360,59 @@ def merge_floors(*values: str) -> str:
 _STOP_WORDS = {"с", "и", "в", "на", "от", "до", "по", "для", "к", "у", "о"}
 
 
+def _norm_for_contains(s: str) -> str:
+    s = re.sub(r"[–—−]", "-", s.lower())
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def merge_contains(*values: str) -> str:
+    """
+    Мерж с дедупликацией по вхождению: если новое значение целиком содержится
+    в уже взятом (после нормализации) — пропускаем; если наоборот шире — заменяем.
+    Для срока сдачи и лотов: «4 кв. 2027» ⊂ «Сдача в 4 кв. 2027, есть сданные».
+    """
+    kept = []
+    for v in values:
+        v = (v or "").strip()
+        if not v:
+            continue
+        nv = _norm_for_contains(v)
+        skip = False
+        for i, k in enumerate(kept):
+            nk = _norm_for_contains(k)
+            if nv in nk:
+                skip = True
+                break
+            if nk in nv:
+                kept[i] = v
+                skip = True
+                break
+        if not skip:
+            kept.append(v)
+    return " | ".join(kept)
+
+
+def merge_prices(*values: str) -> str:
+    """
+    Мерж цен: первый непустой источник (ЦИАН) — база. Остальные добавляем,
+    только если их числа существенно новые: «16,34 — 74,26 млн» после
+    «16,34–74,25 млн» — дубль с округлением, пропускаем (совпадение чисел ≥60%).
+    """
+    kept, base_nums = [], set()
+    for v in values:
+        v = (v or "").strip()
+        if not v:
+            continue
+        nums = set(re.findall(r"\d+", v))
+        if kept and nums:
+            overlap = len(nums & base_nums) / len(nums)
+            if overlap >= 0.6:
+                continue
+        kept.append(v)
+        base_nums |= nums
+    return " | ".join(kept)
+
+
 def merge_features(*values: str) -> str:
     """
     Мерж списков характеристик (видовые/акции/инфраструктура) по отдельным

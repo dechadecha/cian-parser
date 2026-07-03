@@ -235,7 +235,7 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started):
                 инфра   = _sp.merge_features(_cur(10), r.get("инфраструктура",""))  # K
                 видовые = _sp.merge_features(_cur(11), видовые_haiku)               # L
                 метро   = _sp.merge_metro(_cur(12), r.get("метро",""))             # M
-                статус  = _sp.merge(_cur(13), r.get("статус",""))                  # N
+                статус  = _sp.merge_features(_cur(13), r.get("статус",""))         # N
                 акции   = _sp.merge_features(_cur(14), r.get("акции",""))          # O
 
                 batch_updates.append({"range": f"K{row_i}:K{row_i}", "values": [[инфра]]})

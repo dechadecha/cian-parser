@@ -202,10 +202,16 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
                 sheets.upsert_raw(ss, name, url, raw_text, raw_site_text, status="OK")
 
                 # Мержим данные ЦИАН + сайт + Яндекс (одинаковые → первое, разные → через ' | ')
-                merge_fields = ["срок_сдачи", "цены", "рассрочка",
-                                "застройщик", "наличие_лотов"]
-                for field in merge_fields:
-                    data[field] = site_parser.merge(
+                # Каждое поле — своим мержем (дедупликация под формат поля)
+                _field_merges = {
+                    "срок_сдачи":    site_parser.merge_contains,  # «4 кв. 2027» ⊂ полной строки
+                    "наличие_лотов": site_parser.merge_contains,
+                    "цены":          site_parser.merge_prices,    # дубли с округлением
+                    "застройщик":    site_parser.merge_features,  # «ГК «Основа»» ⊂ портрета
+                    "рассрочка":     site_parser.merge_features,
+                }
+                for field, merge_fn in _field_merges.items():
+                    data[field] = merge_fn(
                         data.get(field, ""),
                         site_data.get(field, ""),
                         yandex_data.get(field, ""),
