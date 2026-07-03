@@ -88,7 +88,7 @@ function _callHaiku(apiKey, projectName, rawText) {
 
   var payload = {
     model: HAIKU_MODEL,
-    max_tokens: 512,
+    max_tokens: 1500,
     messages: [{ role: 'user', content: userMsg }],
     system: HAIKU_PROMPT,
   };
