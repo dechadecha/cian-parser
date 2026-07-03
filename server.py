@@ -221,20 +221,25 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started):
                 def _cur(idx):
                     return cur_row[idx].strip() if len(cur_row) > idx else ""
 
-                видовые_haiku = " | ".join(filter(None, [r.get("видовые",""), r.get("технические",""), r.get("паркинг","")]))
+                # Отделка идёт в L к видовым (Q — ручные комментарии, НЕ трогаем)
+                отделка_haiku = r.get("отделка", "")
+                if отделка_haiku:
+                    отделка_haiku = "Отделка: " + отделка_haiku
+                видовые_haiku = " | ".join(filter(None, [
+                    r.get("видовые",""), r.get("технические",""),
+                    r.get("паркинг",""), отделка_haiku,
+                ]))
                 инфра   = _sp.merge_infra(_cur(10), r.get("инфраструктура",""))   # K
                 видовые = _sp.merge(_cur(11), видовые_haiku)                       # L
                 метро   = _sp.merge_metro(_cur(12), r.get("метро",""))             # M
                 статус  = _sp.merge(_cur(13), r.get("статус",""))                  # N
                 акции   = _sp.merge(_cur(14), r.get("акции",""))                   # O
-                отделка = _sp.merge(_cur(16), r.get("отделка",""))                 # Q
 
                 batch_updates.append({"range": f"K{row_i}:K{row_i}", "values": [[инфра]]})
                 batch_updates.append({"range": f"L{row_i}:L{row_i}", "values": [[видовые]]})
                 batch_updates.append({"range": f"M{row_i}:M{row_i}", "values": [[метро]]})
                 batch_updates.append({"range": f"N{row_i}:N{row_i}", "values": [[статус]]})
                 batch_updates.append({"range": f"O{row_i}:O{row_i}", "values": [[акции]]})
-                batch_updates.append({"range": f"Q{row_i}:Q{row_i}", "values": [[отделка]]})
 
             if batch_updates:
                 ws_lib.batch_update(batch_updates)
