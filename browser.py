@@ -23,8 +23,11 @@ USER_AGENTS = [
 ]
 
 PROXIES_FILE = os.path.join(os.path.dirname(__file__), "proxies.txt")
-PROXY_USERNAME = "jyrxjwnv"
-PROXY_PASSWORD = "j503nd5m4538"
+# Креды прокси берутся ИЗ САМОГО ЛИСТА (формат host:port:user:pass).
+# Для «коротких» строк host:port можно задать общие креды через env
+# (необязательно) — иначе такие строки идут без авторизации.
+PROXY_USERNAME = os.getenv("PROXY_USERNAME", "")
+PROXY_PASSWORD = os.getenv("PROXY_PASSWORD", "")
 
 # Максимум прокси на ОДНУ страницу. Если за столько не загрузилось —
 # проблема в самой странице (битый URL / geo-блок / тяжёлая), перебор
@@ -71,12 +74,21 @@ def _assert_safe_url(url: str):
             raise UnsafeUrlError(f"URL ведёт на внутренний/служебный адрес ({host} -> {ip}): {url}")
 
 
+def _proxy_entry(server: str) -> dict:
+    """Общие креды из env (необязательны) — для строк без встроенной пары."""
+    entry = {"server": server}
+    if PROXY_USERNAME:
+        entry["username"] = PROXY_USERNAME
+        entry["password"] = PROXY_PASSWORD
+    return entry
+
+
 def load_proxies() -> list[dict]:
     """
     Читает proxies.txt. Поддерживает форматы:
-      host:port                      — использует PROXY_USERNAME/PROXY_PASSWORD
-      host:port:username:password    — свои credentials
-      http://host:port               — без авторизации / глобальные credentials
+      host:port:username:password    — свои credentials (основной формат)
+      host:port                      — без авторизации (или общие креды из env)
+      http://host:port               — без авторизации (или общие креды из env)
     """
     proxies = []
     if not os.path.exists(PROXIES_FILE):
@@ -87,14 +99,14 @@ def load_proxies() -> list[dict]:
             if not line or line.startswith("#"):
                 continue
             if line.startswith("http"):
-                proxies.append({"server": line, "username": PROXY_USERNAME, "password": PROXY_PASSWORD})
+                proxies.append(_proxy_entry(line))
             else:
                 parts = line.split(":")
                 if len(parts) == 4:
                     host, port, user, pwd = parts
                     proxies.append({"server": f"http://{host}:{port}", "username": user, "password": pwd})
                 elif len(parts) == 2:
-                    proxies.append({"server": f"http://{line}", "username": PROXY_USERNAME, "password": PROXY_PASSWORD})
+                    proxies.append(_proxy_entry(f"http://{line}"))
     return proxies
 
 

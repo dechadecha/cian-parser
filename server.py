@@ -125,7 +125,7 @@ def _stop_current():
 
 
 # ── Haiku: разбор сырых текстов сайтов через Apps Script Web App ─
-def _run_haiku_step(gen, cmd, command_label, log_lines, started):
+def _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=None):
     """Вызывает Haiku Web App батчами пока remaining > 0."""
     import gspread
     from google.oauth2.service_account import Credentials
@@ -142,7 +142,7 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started):
         )
         client = gspread.authorize(creds)
         import config as _cfg
-        ss = client.open_by_key(_cfg.SPREADSHEET_ID)
+        ss = client.open_by_key(spreadsheet_id or _cfg.SPREADSHEET_ID)
 
         # Читаем Сырые_данные: name=col A, raw_site=col D
         ws_raw = ss.worksheet(_cfg.SHEET_СЫРЫЕ)
@@ -276,7 +276,7 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started):
 
 
 # ── Запуск парсера ───────────────────────────────────────────
-def _run_parser(cmd, gen, project=None, limit=None):
+def _run_parser(cmd, gen, project=None, limit=None, spreadsheet_id=None):
     labels = {
         "RUN_FULL":   "Полный сбор",
         "RUN_CIAN":   "Только ЦИАН",
@@ -320,11 +320,18 @@ def _run_parser(cmd, gen, project=None, limit=None):
         if superseded():
             return
 
+        # ID таблицы приходит из запроса (Apps Script шлёт свой ss.getId()).
+        # Пробрасываем в подпроцесс через env — config.py его подхватит.
+        proc_env = dict(os.environ)
+        if spreadsheet_id:
+            proc_env["SPREADSHEET_ID"] = spreadsheet_id
+
         proc = subprocess.Popen(
             script, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, bufsize=1,
             cwd=os.path.dirname(os.path.abspath(__file__)),
             start_new_session=True,   # своя process group → можно убить целиком
+            env=proc_env,
         )
 
         with _lock:
@@ -367,7 +374,7 @@ def _run_parser(cmd, gen, project=None, limit=None):
 
         # После main.py → запускаем Haiku-разбор сайтов (только RUN_FULL)
         if run_haiku and script[2] == "main.py" and not superseded():
-            _run_haiku_step(gen, cmd, command_label, log_lines, started)
+            _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id)
             if superseded():
                 return
 
@@ -427,6 +434,13 @@ class Handler(BaseHTTPRequestHandler):
             limit_str = qs.get("limit", [""])[0]
             limit = int(limit_str) if limit_str.isdigit() else None
 
+            # ID таблицы приходит от Apps Script (ss.getId()). Валидируем формат
+            # (Google Sheets ID — [A-Za-z0-9_-]); пустой/кривой → фолбэк на env.
+            spreadsheet_id = qs.get("spreadsheet_id", [""])[0]
+            if spreadsheet_id and not re.fullmatch(r"[A-Za-z0-9_-]{20,60}", spreadsheet_id):
+                self._send_json(400, {"error": "bad spreadsheet_id"})
+                return
+
             if cmd == "STOP":
                 with _lock:
                     was_running = _is_running()
@@ -451,7 +465,7 @@ class Handler(BaseHTTPRequestHandler):
                 _state["gen"] += 1
                 gen = _state["gen"]
                 _stop_current()
-                t = threading.Thread(target=_run_parser, args=(cmd, gen, project or None, limit), daemon=True)
+                t = threading.Thread(target=_run_parser, args=(cmd, gen, project or None, limit, spreadsheet_id or None), daemon=True)
                 t.start()
 
             msg = f"Запущен: {cmd}" + (f" [{project}]" if project else "") + (f" лимит={limit}" if limit else "") + (" (предыдущий остановлен)" if was_running else "")

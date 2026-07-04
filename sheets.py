@@ -41,9 +41,9 @@ def get_client():
     return gspread.authorize(creds)
 
 
-def get_spreadsheet():
+def get_spreadsheet(spreadsheet_id: str = None):
     client = get_client()
-    return client.open_by_key(config.SPREADSHEET_ID)
+    return client.open_by_key(spreadsheet_id or config.SPREADSHEET_ID)
 
 
 def read_справочник(ss):
