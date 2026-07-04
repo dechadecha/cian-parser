@@ -12,26 +12,28 @@ def _clean(text: str) -> str:
 
 
 def _extract_metro(text: str) -> str:
+    r"""
+    Формат в тексте (шапка страницы):
+      Владыкино\n \n17 мин.\nФонвизинская\n \n19 мин.\nОстанкино\n \n12 мин.
+    Берём ВСЕ станции из шапки (первые ~2500 символов, дальше — мусор).
+    Имя станции — в пределах одной строки ([ \w\-] без \n), иначе
+    склеивались две соседние станции («Ботаническая\nВладыкино»).
     """
-    Формат в тексте:
-      Петровско-Разумовская\n \n17 мин.\nВладыкино\n \n17 мин.
-    Берём первую станцию с временем.
-    """
-    # Паттерн: название станции, потом N мин.
-    # Имя станции — в пределах ОДНОЙ строки ([ \w\-] без \n),
-    # иначе склеивались две соседние станции («Ботаническая\nВладыкино»).
-    m = re.search(
-        r"([\w\-][ \w\-]{2,34}?)[ \t]*\n\s*\n?\s*(\d+)\s*мин",
-        text, re.IGNORECASE
-    )
-    if m:
+    head = text[:2500]
+    stations, seen = [], set()
+    for m in re.finditer(r"([\w\-][ \w\-]{2,34}?)[ \t]*\n\s*\n?\s*(\d+)\s*мин", head, re.IGNORECASE):
         station = _clean(m.group(1))
+        if station.lower() in seen or len(station) < 3:
+            continue
+        seen.add(station.lower())
         mins = m.group(2)
-        # Проверяем что следующий контекст про пешком/транспорт
-        ctx = text[m.end():m.end() + 40].lower()
-        if "пеш" in ctx:
-            return f"{station}, {mins} мин. пешком"
-        return f"{station}, {mins} мин."
+        ctx = head[m.end():m.end() + 40].lower()
+        suffix = " пешком" if "пеш" in ctx else ""
+        stations.append(f"{station}, {mins} мин.{suffix}")
+        if len(stations) >= 4:
+            break
+    if stations:
+        return "; ".join(stations)
 
     # Fallback: "до метро X, Y мин"
     m = re.search(r"(?:метро|мцд|мцк)\s+([\w\s\-]{3,35}?),?\s*(\d+)\s*мин", text, re.IGNORECASE)
@@ -104,13 +106,66 @@ def _extract_lots(text: str) -> str:
 
 
 def _extract_mortgage(text: str) -> str:
-    """Ставка ипотеки."""
+    """Ставка ипотеки. Приоритет — минимальная льготная из ипотечного блока."""
+    # «27 ипотечных программ со ставкой от 3.5%»
+    m = re.search(r"ипотечных программ со ставкой от\s*([\d,\.]+)\s*%", text, re.IGNORECASE)
+    if m:
+        return f"от {m.group(1)}% (льготная)"
+    # «Льготная ипотека\nСемейная, военная\nот 3.5%»
+    m = re.search(r"Льготная ипотека\s*\n[^\n]*\n\s*от\s*([\d,\.]+)\s*%", text, re.IGNORECASE)
+    if m:
+        return f"от {m.group(1)}% (льготная)"
     m = re.search(r"(?:ипотека|ставка)\s+(?:от\s+)?([\d,\.]+)\s*%", text, re.IGNORECASE)
     if m:
         return f"от {m.group(1)}%"
     if re.search(r"ипотек", text, re.IGNORECASE):
         return "Да"
     return ""
+
+
+def _extract_promos(text: str) -> tuple:
+    """
+    Блок «Скидки и акции»: пары заголовок → полное описание (с датами и
+    условиями). Рассрочка отделяется в своё поле.
+      Скидка до 10%
+      Скидка до 10% на ограниченное количество квартир ... до 31.07.2026 г.
+      Подробнее
+    """
+    m = re.search(
+        r"Скидки и акции\n(.*?)(?:Только для вас|Добавьте в избранное|Показать все акции|Квартиры от застройщика|$)",
+        text, re.DOTALL
+    )
+    if not m:
+        return "", ""
+    lines = [l.strip() for l in m.group(1).splitlines()
+             if l.strip() and l.strip() not in ("Подробнее", "Подписаться")]
+    # Признак реальной акции — а не пункта навигации, случайно попавшего в блок
+    _PROMO_RE = re.compile(r"скидк|рассрочк|ипотек|подар|выгод|трейд|кешбэк|%|₽", re.IGNORECASE)
+    promos, рассрочка = [], []
+    i = 0
+    while i < len(lines):
+        title = lines[i]
+        desc = lines[i + 1] if i + 1 < len(lines) else ""
+        if not _PROMO_RE.search(title + " " + desc):
+            i += 1  # навигация/мусор — сдвигаемся на одну строку, не на пару
+            continue
+        entry = desc if desc and len(desc) > len(title) else title
+        if "рассрочк" in (title + desc).lower():
+            рассрочка.append(entry)
+        else:
+            promos.append(entry)
+        i += 2
+    return "; ".join(promos[:5]), "; ".join(рассрочка[:2])
+
+
+def _extract_invest(text: str) -> str:
+    """Оценки Яндекса: стоимость жилья, окупаемость (аренду не берём)."""
+    parts = []
+    for label in ("Стоимость жилья", "Окупаемость"):
+        m = re.search(re.escape(label) + r"\s*\n+\s*([А-Яа-яё ]{3,25}?)\s*\n", text)
+        if m:
+            parts.append(f"{label.lower()}: {_clean(m.group(1)).lower()}")
+    return ("Оценка Яндекса — " + "; ".join(parts)) if parts else ""
 
 
 def _extract_finishing(text: str) -> str:
@@ -150,6 +205,9 @@ def parse_yandex_page(text: str) -> dict:
     Парсит innerText страницы ЖК на Яндекс Недвижимости.
     Принимает text (не HTML) — результат page.evaluate('document.body.innerText').
     """
+    акции, рассрочка = _extract_promos(text)
+    if not акции:
+        акции = _extract_discount(text)
     return {
         "метро":          _extract_metro(text),
         "цены":           _extract_prices(text),
@@ -160,6 +218,8 @@ def parse_yandex_page(text: str) -> dict:
         "статус_дома":    _extract_class(text),
         "наличие_лотов":  _extract_lots(text),
         "инфраструктура": _extract_infrastructure(text),
-        "акции":          _extract_discount(text),
+        "акции":          акции,
+        "рассрочка":      рассрочка,
         "отделка":        _extract_finishing(text),
+        "инвест":         _extract_invest(text),
     }

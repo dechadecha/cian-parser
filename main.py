@@ -240,6 +240,15 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
                     site_data.get("инфраструктура", ""),
                     yandex_data.get("инфраструктура", ""),
                 )
+                # Акции — Яндекс отдаёт с датами и условиями
+                data["акции"] = site_parser.merge_features(
+                    data.get("акции", ""),
+                    yandex_data.get("акции", ""),
+                )
+                # Оценка Яндекса (стоимость жилья/окупаемость) — в цены отдельным блоком
+                invest = yandex_data.get("инвест", "")
+                if invest:
+                    data["цены"] = (data.get("цены", "") + "\n\n" + invest).strip()
 
                 sheets.upsert_library(ss, data)
 
