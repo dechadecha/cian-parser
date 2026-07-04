@@ -60,10 +60,16 @@ function doPost(e) {
 
     var results = [];
     var batch = projects.slice(0, HAIKU_BATCH);
+    var usage = { input: 0, output: 0 };
 
     for (var i = 0; i < batch.length; i++) {
       var proj = batch[i];
       var extracted = _callHaiku(apiKey, proj.name, proj.raw_site || '');
+      if (extracted._usage) {
+        usage.input  += extracted._usage.input  || 0;
+        usage.output += extracted._usage.output || 0;
+        delete extracted._usage;
+      }
       extracted.name = proj.name;
       results.push(extracted);
     }
@@ -72,6 +78,7 @@ function doPost(e) {
       results: results,
       processed: results.length,
       remaining: Math.max(0, projects.length - HAIKU_BATCH),
+      usage: usage,
     });
 
   } catch (err) {
@@ -110,10 +117,16 @@ function _callHaiku(apiKey, projectName, rawText) {
   }
 
   try {
-    var content = JSON.parse(resp.getContentText()).content[0].text.trim();
+    var full = JSON.parse(resp.getContentText());
+    var content = full.content[0].text.trim();
     // убираем возможный ```json ... ``` если модель всё же обернула
     content = content.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
-    return JSON.parse(content);
+    var parsed = JSON.parse(content);
+    // реальный расход токенов из ответа API
+    if (full.usage) {
+      parsed._usage = { input: full.usage.input_tokens || 0, output: full.usage.output_tokens || 0 };
+    }
+    return parsed;
   } catch (_) {
     return { error: 'parse error' };
   }

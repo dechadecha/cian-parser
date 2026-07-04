@@ -183,6 +183,7 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started):
         processed_total = 0
         remaining = len(projects)
         offset = 0
+        usage_in, usage_out = 0, 0  # реальный расход токенов Haiku за прогон
 
         while remaining > 0:
             if gen != _state["gen"]:
@@ -207,6 +208,9 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started):
             remaining = result.get("remaining", 0)
             processed_total += len(results)
             offset += len(batch)
+            u = result.get("usage") or {}
+            usage_in  += u.get("input", 0)
+            usage_out += u.get("output", 0)
 
             # Батчевый апдейт: МЕРЖИМ с тем, что уже собрали ЦИАН+сайт+Яндекс
             # (раньше перезаписывали — данные main.py терялись)
@@ -254,7 +258,12 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started):
                           log_lines=log_lines)
             time.sleep(1)
 
-        log_lines.append(f"  Haiku готово: {processed_total} проектов")
+        # Реальная стоимость: Haiku 4.5 — $1/M входных, $5/M выходных токенов
+        cost = usage_in / 1e6 * 1.0 + usage_out / 1e6 * 5.0
+        log_lines.append(
+            f"  Haiku готово: {processed_total} проектов | "
+            f"токены: in={usage_in:,} out={usage_out:,} | стоимость: ${cost:.4f}"
+        )
 
     except Exception as e:
         log_lines.append(f"  Haiku ERROR: {e}")
