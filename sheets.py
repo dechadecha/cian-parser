@@ -3,9 +3,10 @@ from google.oauth2.service_account import Credentials
 from datetime import datetime
 import config
 
+# Только spreadsheets: таблица открывается по ID (open_by_key), Drive API не нужен.
+# drive.readonly убран — при утечке ключа не даёт читать весь Drive сервис-аккаунта.
 SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
-    "https://www.googleapis.com/auth/drive.readonly",
 ]
 
 # Заголовки Библиотека_данных — порядок важен, VLOOKUP тянет по номеру колонки
