@@ -225,22 +225,27 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started):
                 def _cur(idx):
                     return cur_row[idx].strip() if len(cur_row) > idx else ""
 
-                # Отделка и планировки идут в L к видовым (Q — ручные комментарии, НЕ трогаем)
+                # Отделка идёт в L к видовым (Q — ручные комментарии, НЕ трогаем)
                 отделка_haiku = r.get("отделка", "")
                 if отделка_haiku:
                     отделка_haiku = "Отделка: " + отделка_haiku
-                планировки_haiku = r.get("планировки", "")
-                if планировки_haiku:
-                    планировки_haiku = "Планировки: " + планировки_haiku
                 видовые_haiku = " | ".join(filter(None, [
                     r.get("видовые",""), r.get("технические",""),
-                    r.get("паркинг",""), отделка_haiku, планировки_haiku,
+                    r.get("паркинг",""), отделка_haiku,
                 ]))
                 инфра   = _sp.merge_features(_cur(10), r.get("инфраструктура",""))  # K
                 видовые = _sp.merge_features(_cur(11), видовые_haiku)               # L
                 метро   = _sp.merge_metro(_cur(12), r.get("метро",""))             # M
                 статус  = _sp.merge_features(_cur(13), r.get("статус",""))         # N
                 акции   = _sp.merge_features(_cur(14), r.get("акции",""))          # O
+
+                # Планировки — в I (Цены за лот) через пустую строку от цен;
+                # старый блок «Планировки: …» срезаем, чтобы не копился при перепрогонах
+                планировки_haiku = r.get("планировки", "")
+                if планировки_haiku:
+                    цены_cur = re.sub(r"\n*Планировки:.*$", "", _cur(8), flags=re.DOTALL).rstrip()
+                    цены = (цены_cur + "\n\nПланировки: " + планировки_haiku).strip()
+                    batch_updates.append({"range": f"I{row_i}:I{row_i}", "values": [[цены]]})
 
                 batch_updates.append({"range": f"K{row_i}:K{row_i}", "values": [[инфра]]})
                 batch_updates.append({"range": f"L{row_i}:L{row_i}", "values": [[видовые]]})
