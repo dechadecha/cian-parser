@@ -65,11 +65,10 @@ function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('🤖 ЦИАН Парсер')
     .addItem('▶ Запустить полный сбор',        'parserRunFull')
-    .addItem('▶ Только ЦИАН + сайты',          'parserRunCian')
-    .addItem('▶ Только УТП (реклама)',          'parserRunUtp')
     .addItem('⏩ Докачать (пропустить OK)',      'parserRunResume')
     .addItem('🎯 Один проект...',               'parserRunOne')
     .addSeparator()
+    .addItem('⏹ Остановить сбор',               'parserStop')
     .addItem('📊 Статус парсера',               'parserStatus')
     .addSeparator()
     .addItem('🔄 Создать вкладки матриц',       'parserBuildTabs')
@@ -81,9 +80,34 @@ function onOpen() {
 //  КОМАНДЫ ЗАПУСКА  (UrlFetchApp — серверная сторона)
 // ═══════════════════════════════════════════════════════════════
 function parserRunFull()   { _parserRun('RUN_FULL'); }
-function parserRunCian()   { _parserRun('RUN_CIAN'); }
-function parserRunUtp()    { _parserRun('RUN_UTP'); }
 function parserRunResume() { _parserRun('RUN_RESUME'); }
+
+function parserStop() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  try {
+    var resp = UrlFetchApp.fetch(PARSER_CFG.SERVER_RUN + 'STOP', {
+      muteHttpExceptions: true,
+      headers: { 'X-Auth-Secret': PARSER_CFG.SERVER_SECRET },
+    });
+    var data = JSON.parse(resp.getContentText());
+    ss.toast(data.message || 'Сбор остановлен.', '⏹ Парсер', 6);
+  } catch (e) {
+    SpreadsheetApp.getUi().alert('❌ Не удалось подключиться к ВПС:\n\n' + e.message);
+  }
+}
+
+// Серверная функция для кнопки «Стоп» в диалоге статуса
+function parserStopFetch() {
+  try {
+    var resp = UrlFetchApp.fetch(PARSER_CFG.SERVER_RUN + 'STOP', {
+      muteHttpExceptions: true,
+      headers: { 'X-Auth-Secret': PARSER_CFG.SERVER_SECRET },
+    });
+    return JSON.parse(resp.getContentText());
+  } catch (e) {
+    return { error: e.message };
+  }
+}
 
 function parserRunOne() {
   var ui = SpreadsheetApp.getUi();
@@ -160,6 +184,7 @@ function _parserStatusHtml() {
 '.btns{margin-top:14px;display:flex;gap:8px;align-items:center}',
 'button{padding:6px 16px;border:none;border-radius:4px;cursor:pointer;font-size:13px}',
 '.ok{background:#1F4E79;color:#fff}.ref{background:#e9ecef;color:#333}',
+'.stop{background:#C62828;color:#fff;display:none}.stop.on{display:inline-block}',
 '.tick{font-size:11px;color:#aaa;margin-left:auto}',
 '.spinner{display:none;width:26px;height:26px;border-radius:50%;object-fit:cover;',
 'animation:spin .9s linear infinite;vertical-align:middle;margin-left:8px;box-shadow:0 0 0 2px #f3d27a}',
@@ -176,6 +201,7 @@ function _parserStatusHtml() {
 '<div class="btns">',
 '<button class="ok" onclick="google.script.host.close()">Закрыть</button>',
 '<button class="ref" onclick="load()">↻ Обновить</button>',
+'<button class="stop" id="stopbtn" onclick="stopRun()">⏹ Стоп</button>',
 '<span class="tick" id="tick"></span>',
 '</div>',
 '<script>',
@@ -188,6 +214,7 @@ function _parserStatusHtml() {
 '    return;',
 '  }',
 '  var running=d.status==="РАБОТАЕТ";',
+'  document.getElementById("stopbtn").className="stop"+(running?" on":"");',
 '  var done=(d.status||"").indexOf("ГОТОВО")!==-1;',
 '  document.getElementById("spin").className="spinner"+(running?" on":"");',
 '  document.querySelector("#ttl").firstChild.textContent=running?"⏳ Парсер работает ":(done?"✅ Статус парсера ":"💤 Статус парсера ");',
@@ -209,6 +236,15 @@ function _parserStatusHtml() {
 '  google.script.run.withSuccessHandler(function(d){render(d);countdown=10;})',
 '    .withFailureHandler(function(e){render({error:e&&e.message?e.message:"ошибка"});})',
 '    .parserStatusFetch();',
+'}',
+'function stopRun(){',
+'  if(!confirm("Остановить текущий сбор?"))return;',
+'  var b=document.getElementById("stopbtn");b.disabled=true;b.textContent="останавливаю…";',
+'  google.script.run.withSuccessHandler(function(d){',
+'    b.disabled=false;b.textContent="⏹ Стоп";load();',
+'  }).withFailureHandler(function(e){',
+'    b.disabled=false;b.textContent="⏹ Стоп";alert("Ошибка: "+(e&&e.message?e.message:"?"));',
+'  }).parserStopFetch();',
 '}',
 'var countdown=10;',
 'function tick(){countdown--;document.getElementById("tick").textContent="обновление через "+countdown+" с";if(countdown<=0){countdown=10;load();}}',

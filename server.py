@@ -412,6 +412,19 @@ class Handler(BaseHTTPRequestHandler):
             project = qs.get("project", [""])[0]
             limit_str = qs.get("limit", [""])[0]
             limit = int(limit_str) if limit_str.isdigit() else None
+
+            if cmd == "STOP":
+                with _lock:
+                    was_running = _is_running()
+                    _state["gen"] += 1
+                    _stop_current()
+                    _state["proc"] = None
+                _write_status("ОСТАНОВЛЕН", command="—", progress="")
+                msg = "Сбор остановлен" if was_running else "Ничего не было запущено"
+                self._send_json(200, {"ok": True, "message": msg, "was_running": was_running})
+                print(f"[{datetime.now():%H:%M:%S}] Команда: STOP (был_запущен={was_running})")
+                return
+
             if cmd not in ("RUN_FULL", "RUN_CIAN", "RUN_UTP", "RUN_RESUME", "RUN_ONE"):
                 self._send_json(400, {"error": "unknown cmd"})
                 return
