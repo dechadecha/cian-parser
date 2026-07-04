@@ -22,10 +22,16 @@ from urllib.parse import urlparse, parse_qs
 
 import config
 
-SECRET      = "serp_trigger_2026"
-PORT        = 3010
-STATUS_FILE = "/tmp/cian_status.json"
-HAIKU_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbxGK44kmPcNI1ckyfKyLXtbi6CB1H5TuCO_NwP6txLwsTchKthKTrO1feCUHYPgmZY2Fw/exec"
+# Конфиг из env (config.py уже вызвал load_dotenv). Фолбэки — текущие рабочие
+# значения, чтобы существующий Apps Script продолжал работать без изменений.
+# Для переноса на новый хост достаточно задать эти переменные в .env.
+SECRET      = os.getenv("SERVER_SECRET", "serp_trigger_2026")
+PORT        = int(os.getenv("SERVER_PORT", "3010"))
+STATUS_FILE = os.getenv("STATUS_FILE", "/tmp/cian_status.json")
+HAIKU_WEBAPP_URL = os.getenv(
+    "HAIKU_WEBAPP_URL",
+    "https://script.google.com/macros/s/AKfycbxGK44kmPcNI1ckyfKyLXtbi6CB1H5TuCO_NwP6txLwsTchKthKTrO1feCUHYPgmZY2Fw/exec",
+)
 
 # Паттерны процессов парсера, которые надо гасить при новом запуске.
 # (serp/trigger.js НЕ трогаем — это отдельный постоянный сервис)
@@ -424,7 +430,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, data)
 
         elif parsed.path == "/run":
-            client_ip = self.client_address[0]
+            # За nginx client_address всегда 127.0.0.1 → все клиенты делили бы
+            # одно ведро. Берём реальный IP из X-Real-IP (nginx выставляет его
+            # авторитетно; порт слушает только localhost, спуфить некому).
+            client_ip = self.headers.get("X-Real-IP") or self.client_address[0]
             if _rate_limited(client_ip):
                 self._send_json(429, {"error": "rate limited", "message": f"Не больше {RATE_LIMIT_MAX} запросов в {RATE_LIMIT_WINDOW}с"})
                 return
