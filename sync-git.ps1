@@ -18,6 +18,8 @@ git -C $REPO commit -m "sync $date"
 $remote = "https://${PAT}@github.com/dechadecha/cian-parser.git"
 $pushOutput = git -C $REPO push $remote main 2>&1 | Out-String
 if ($pushOutput -match '->' -or $pushOutput -match 'up-to-date' -or $pushOutput -match 'up to date') {
+    # Обновляем локальную метку origin/main (push на голый URL её не трогает)
+    git -C $REPO fetch $remote "main:refs/remotes/origin/main" 2>&1 | Out-Null
     Write-Host "Done: pushed $date"
 } else {
     Write-Host "ERROR push:"
