@@ -26,6 +26,14 @@ import config
 # значения, чтобы существующий Apps Script продолжал работать без изменений.
 # Для переноса на новый хост достаточно задать эти переменные в .env.
 SECRET      = os.getenv("SERVER_SECRET", "serp_trigger_2026")
+# На время миграции сервер также принимает СТАРЫЙ общий секрет — чтобы
+# передеплой Apps Script можно было сделать в любом порядке без простоя.
+# После перевода GS на новый секрет: убрать LEGACY_SECRET из .env → останется
+# только новый. (см. секьюрити-туду: развести secret с serp)
+LEGACY_SECRET = os.getenv("LEGACY_SECRET", "serp_trigger_2026")
+_ACCEPTED_SECRETS = {s for s in (SECRET, LEGACY_SECRET) if s}
+# Секрет для POST в Haiku Web App (тело запроса). По умолчанию = наш серверный.
+HAIKU_SECRET = os.getenv("HAIKU_SECRET", SECRET)
 PORT        = int(os.getenv("SERVER_PORT", "3010"))
 STATUS_FILE = os.getenv("STATUS_FILE", "/tmp/cian_status.json")
 HAIKU_WEBAPP_URL = os.getenv(
@@ -197,7 +205,7 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=
 
             batch = projects[offset:offset + 40]
             payload = json.dumps({
-                "secret": SECRET,
+                "secret": HAIKU_SECRET,
                 "projects": batch,
             }).encode("utf-8")
 
@@ -414,7 +422,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _check_secret(self, qs):
-        return self.headers.get("X-Auth-Secret", "") == SECRET
+        return self.headers.get("X-Auth-Secret", "") in _ACCEPTED_SECRETS
 
     def do_GET(self):
         parsed = urlparse(self.path)

@@ -6,10 +6,16 @@
 //  опрашивает сервер через google.script.run.
 // ═══════════════════════════════════════════════════════════════
 
+// Секрет и адрес сервера — из Script Properties (Файл → Свойства проекта →
+// Свойства скрипта). Фолбэки — текущие значения, чтобы до заполнения Property
+// всё продолжало работать. Ключи: SERVER_SECRET, SERVER_BASE_URL.
+var _SP = PropertiesService.getScriptProperties();
+var _BASE = _SP.getProperty('SERVER_BASE_URL') || 'https://ka.performance360.su';
+
 var PARSER_CFG = {
-  SERVER_SECRET : 'serp_trigger_2026',
-  SERVER_RUN    : 'https://ka.performance360.su/run?cmd=',
-  SERVER_STATUS : 'https://ka.performance360.su/status',
+  SERVER_SECRET : _SP.getProperty('SERVER_SECRET') || 'serp_trigger_2026',
+  SERVER_RUN    : _BASE + '/run?cmd=',
+  SERVER_STATUS : _BASE + '/status',
 
   PARAMS: [
     'Застройщик',

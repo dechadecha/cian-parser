@@ -12,10 +12,39 @@
 //    { results: [ {name, видовые, паркинг, инфраструктура, статус, акции, отделка}, ... ] }
 // ═══════════════════════════════════════════════════════════════
 
-var HAIKU_SECRET  = 'serp_trigger_2026';
+// Секрет — из Script Properties (ключ SERVER_SECRET). На время миграции
+// также принимаем старый общий секрет; убрать LEGACY_SECRET после того, как
+// сервер и parser_control перейдут на новый.
+var _HP = PropertiesService.getScriptProperties();
+var HAIKU_SECRET  = _HP.getProperty('SERVER_SECRET') || 'serp_trigger_2026';
+var LEGACY_SECRET = 'serp_trigger_2026';
 var HAIKU_MODEL   = 'claude-haiku-4-5-20251001';
 var HAIKU_BATCH   = 40;   // проектов за один вызов Web App
 var HAIKU_TIMEOUT = 25;   // секунд на один запрос к Haiku
+
+// Дневной потолок разобранных проектов — жёсткий лимит расхода CLAUDE_API_KEY
+// даже при утёкшем секрете. Переопределяется Script Property HAIKU_DAILY_MAX.
+var HAIKU_DAILY_MAX = parseInt(_HP.getProperty('HAIKU_DAILY_MAX') || '600', 10);
+
+
+// Возвращает true и резервирует n проектов, если дневной лимит не превышен.
+function _dailyQuotaOk(n) {
+  var lock = LockService.getScriptLock();
+  try { lock.waitLock(5000); } catch (e) { return true; }  // не блокируем при контеншене
+  try {
+    var today = Utilities.formatDate(new Date(), 'Europe/Moscow', 'yyyy-MM-dd');
+    var raw = _HP.getProperty('HAIKU_COUNTER');
+    var c = {};
+    try { c = raw ? JSON.parse(raw) : {}; } catch (_) { c = {}; }
+    if (c.date !== today) c = { date: today, count: 0 };
+    if (c.count + n > HAIKU_DAILY_MAX) return false;
+    c.count += n;
+    _HP.setProperty('HAIKU_COUNTER', JSON.stringify(c));
+    return true;
+  } finally {
+    lock.releaseLock();
+  }
+}
 
 var HAIKU_PROMPT = `Ты аналитик рынка недвижимости. Тебе дан сырой текст с сайта жилого комплекса.
 Извлеки следующие поля и верни ТОЛЬКО валидный JSON без markdown-обёртки:
@@ -44,7 +73,7 @@ function doPost(e) {
   try {
     var body = JSON.parse(e.postData.contents);
 
-    if (body.secret !== HAIKU_SECRET) {
+    if (body.secret !== HAIKU_SECRET && body.secret !== LEGACY_SECRET) {
       return _jsonResp(403, { error: 'forbidden' });
     }
 
@@ -53,13 +82,19 @@ function doPost(e) {
       return _jsonResp(200, { results: [] });
     }
 
-    var apiKey = PropertiesService.getScriptProperties().getProperty('CLAUDE_API_KEY');
+    var apiKey = _HP.getProperty('CLAUDE_API_KEY');
     if (!apiKey) {
       return _jsonResp(500, { error: 'CLAUDE_API_KEY not set in Script Properties' });
     }
 
-    var results = [];
     var batch = projects.slice(0, HAIKU_BATCH);
+
+    // Дневной лимит: жёсткий потолок расхода токенов.
+    if (!_dailyQuotaOk(batch.length)) {
+      return _jsonResp(429, { error: 'daily quota exceeded', limit: HAIKU_DAILY_MAX });
+    }
+
+    var results = [];
     var usage = { input: 0, output: 0 };
 
     for (var i = 0; i < batch.length; i++) {
