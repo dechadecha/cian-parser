@@ -7,17 +7,18 @@
 //  После деплоя скопировать URL и вписать в server.py: HAIKU_WEBAPP_URL
 //
 //  ВПС вызывает POST /exec с JSON:
-//    { secret: "serp_trigger_2026", projects: [ {name, raw_site}, ... ] }
+//    { secret: "<SERVER_SECRET из Script Properties>", projects: [ {name, raw_site}, ... ] }
 //  Возвращает:
 //    { results: [ {name, видовые, паркинг, инфраструктура, статус, акции, отделка}, ... ] }
 // ═══════════════════════════════════════════════════════════════
 
-// Секрет — из Script Properties (ключ SERVER_SECRET). На время миграции
-// также принимаем старый общий секрет; убрать LEGACY_SECRET после того, как
-// сервер и parser_control перейдут на новый.
+// Секрет — из Script Properties (ключ SERVER_SECRET). Без Property запросы
+// получат forbidden — секрет в коде не хранится.
+// LEGACY_SECRET — для безостановочной ротации: на время миграции впиши сюда
+// старый секрет, после перевода всех клиентов на новый — верни ''.
 var _HP = PropertiesService.getScriptProperties();
-var HAIKU_SECRET  = _HP.getProperty('SERVER_SECRET') || 'serp_trigger_2026';
-var LEGACY_SECRET = 'serp_trigger_2026';
+var HAIKU_SECRET  = _HP.getProperty('SERVER_SECRET') || '';
+var LEGACY_SECRET = '';
 var HAIKU_MODEL   = 'claude-haiku-4-5-20251001';
 var HAIKU_BATCH   = 40;   // проектов за один вызов Web App
 var HAIKU_TIMEOUT = 25;   // секунд на один запрос к Haiku
@@ -73,7 +74,7 @@ function doPost(e) {
   try {
     var body = JSON.parse(e.postData.contents);
 
-    if (body.secret !== HAIKU_SECRET && body.secret !== LEGACY_SECRET) {
+    if (!HAIKU_SECRET || (body.secret !== HAIKU_SECRET && (!LEGACY_SECRET || body.secret !== LEGACY_SECRET))) {
       return _jsonResp(403, { error: 'forbidden' });
     }
 

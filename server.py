@@ -25,12 +25,12 @@ import config
 # Конфиг из env (config.py уже вызвал load_dotenv). Фолбэки — текущие рабочие
 # значения, чтобы существующий Apps Script продолжал работать без изменений.
 # Для переноса на новый хост достаточно задать эти переменные в .env.
-SECRET      = os.getenv("SERVER_SECRET", "serp_trigger_2026")
-# На время миграции сервер также принимает СТАРЫЙ общий секрет — чтобы
-# передеплой Apps Script можно было сделать в любом порядке без простоя.
-# После перевода GS на новый секрет: убрать LEGACY_SECRET из .env → останется
-# только новый. (см. секьюрити-туду: развести secret с serp)
-LEGACY_SECRET = os.getenv("LEGACY_SECRET", "serp_trigger_2026")
+# Секрет ТОЛЬКО из env (.env) — в коде не хранится. Пустой секрет = все
+# запросы получают 403 (safe-fail на ненастроенном хосте).
+SECRET      = os.getenv("SERVER_SECRET", "")
+# LEGACY_SECRET — для безостановочной ротации: на время миграции задай в .env
+# старый секрет, после перевода всех клиентов — убери.
+LEGACY_SECRET = os.getenv("LEGACY_SECRET", "")
 _ACCEPTED_SECRETS = {s for s in (SECRET, LEGACY_SECRET) if s}
 # Секрет для POST в Haiku Web App (тело запроса). По умолчанию = наш серверный.
 HAIKU_SECRET = os.getenv("HAIKU_SECRET", SECRET)
