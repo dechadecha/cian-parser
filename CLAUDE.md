@@ -49,7 +49,7 @@ venv/bin/python3 main.py --resume       # только не-OK (докачка)
 
 **Деплой на ВПС** — файлы копируются через `scp` (на ВПС git НЕ инициализирован!). Локально пуш в GitHub через `sync-git.ps1` (берёт PAT из `secrets-local.txt`). Развёртывание с нуля — `setup.sh` + `DEPLOY.md`.
 
-**Автозапуск**: на текущем ВПС systemd-юнит НЕ установлен (проверено) — `server.py` держится через `nohup`, поэтому после ребута ВПС сам НЕ поднимется, поднимать руками: `cd ~/cian_parser && (nohup venv/bin/python3 server.py >> server.log 2>&1 < /dev/null &)`. `setup.sh` юнит генерирует (`deploy/cian-parser.service`), но здесь он пока не применён — это открытый пункт. Проверка живости: `pgrep -f server.py` / `curl -s -H "X-Auth-Secret: <секрет>" http://127.0.0.1:3010/status`.
+**Автозапуск**: `server.py` крутится под **systemd** — юнит `cian-parser.service` (`/etc/systemd/system/`), `enabled` + `Restart=always`. Переживает ребут ВПС и краши (проверено: kill главного PID → systemd поднимает за ~5с). Управление: `sudo systemctl {status|restart|stop} cian-parser`. После деплоя нового `server.py` перезапускать через `sudo systemctl restart cian-parser` (НЕ nohup). Проверка: `systemctl is-active cian-parser` / `curl -s -H "X-Auth-Secret: <секрет>" http://127.0.0.1:3010/status`.
 
 ## Правила, которые нельзя нарушать
 
