@@ -39,6 +39,24 @@ def _url_type(url: str) -> str:
             return "commercial"
     return "zhk"
 
+
+def _has_source(p: dict) -> bool:
+    """Есть ли у проекта хоть один рабочий источник (ЦИАН / сайт / Яндекс)."""
+    return (p["циан_url"].startswith("http")
+            or p.get("сайт_url", "").startswith("http")
+            or p.get("яндекс_url", "").startswith("http"))
+
+
+def _empty_data(name: str, site_url: str = "") -> dict:
+    """Пустой скелет строки Библиотеки — когда ЦИАН нет, поля заполнит сайт/Яндекс."""
+    return {
+        "проект": name, "циан_url": "", "сайт_url": site_url,
+        "застройщик": "", "рассрочка": "", "ипотека": "",
+        "наличие_лотов": "", "этажность": "", "цены": "", "срок_сдачи": "",
+        "инфраструктура": "", "видовые_паркинг": "", "метро": "",
+        "статус_дома": "", "акции": "", "утп": "", "комментарии": "",
+    }
+
 PIDFILE = "/tmp/cian_parser.pid"
 
 CIAN_READY_SELECTOR = (
@@ -97,9 +115,11 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
     projects = sheets.read_справочник(ss)
     print(f"Найдено проектов: {len(projects)}")
 
-    # Фильтруем только валидные ЦИАН URL
-    projects = [p for p in projects if p["циан_url"].startswith("http")]
-    print(f"С ЦИАН URL: {len(projects)}")
+    # Оставляем проекты, у которых есть хотя бы один источник
+    projects = [p for p in projects if _has_source(p)]
+    with_cian = sum(1 for p in projects if p["циан_url"].startswith("http"))
+    print(f"К обработке: {len(projects)} (с ЦИАН: {with_cian}, "
+          f"только сайт/Яндекс: {len(projects) - with_cian})")
 
     if filter_name:
         projects = [p for p in projects if filter_name.lower() in p["проект"].lower()]
@@ -127,34 +147,45 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
         print(f"\n[{i}/{len(projects)}] {name}")
         print(f"  {url}")
 
-        obj_type = _url_type(url)
-        print(f"  тип: {obj_type}")
+        has_cian = url.startswith("http")
+        html = None
+        cian_text = None
+        obj_type = None
+        cian_failed = False
 
-        if obj_type == "zhk":
-            html = fetch_with_retry(url, wait_selector=CIAN_READY_SELECTOR, block_scripts=True)
-            cian_text = None
-        else:
-            # КП и коммерция — SPA, берём innerText (JS нужен)
-            html = None
-            try:
-                cian_text = browser.fetch_innertext_sync(url)
-                if not cian_text or len(cian_text) < 500:
+        if has_cian:
+            obj_type = _url_type(url)
+            print(f"  тип: {obj_type}")
+            if obj_type == "zhk":
+                html = fetch_with_retry(url, wait_selector=CIAN_READY_SELECTOR, block_scripts=True)
+            else:
+                # КП и коммерция — SPA, берём innerText (JS нужен)
+                try:
+                    cian_text = browser.fetch_innertext_sync(url)
+                    if not cian_text or len(cian_text) < 500:
+                        cian_text = None
+                except Exception as e:
+                    print(f"  ⚠️  innerText ошибка: {str(e)[:80]}")
                     cian_text = None
-            except Exception as e:
-                print(f"  ⚠️  innerText ошибка: {str(e)[:80]}")
-                cian_text = None
+            cian_ok = (html is not None) if obj_type == "zhk" else (cian_text is not None)
+            cian_failed = not cian_ok
+        else:
+            print(f"  ЦИАН нет — якорь по сайту/Яндексу")
 
-        page_ok = (html is not None) if obj_type == "zhk" else (cian_text is not None)
-
-        if not page_ok:
-            print(f"  SKIP — не удалось загрузить страницу")
+        if cian_failed:
+            # ЦИАН был задан, но не загрузился → SKIP (как раньше)
+            print(f"  SKIP — не удалось загрузить страницу ЦИАН")
             skipped.append(name)
             sheets.upsert_raw(ss, name, url, "", "", status="SKIP")
         else:
             try:
                 from bs4 import BeautifulSoup
 
-                if obj_type == "zhk":
+                # ── Базовая строка: из ЦИАН, либо пустой скелет ──
+                if not has_cian:
+                    raw_text = ""
+                    data = _empty_data(name, proj.get("сайт_url", ""))
+                elif obj_type == "zhk":
                     raw_text = BeautifulSoup(html, "html.parser").get_text(" ")[:8000]
                     data = cian_parser.parse_cian_page(html, name, url, proj.get("сайт_url", ""))
                 elif obj_type == "village":
@@ -198,6 +229,15 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
                             print(f"  Яндекс: страница не загрузилась")
                     except Exception as e:
                         print(f"  Яндекс: ошибка {str(e)[:80]}")
+
+                # Нет ЦИАН И сайт/Яндекс не дали данных → не пишем пустую строку
+                if not has_cian and not site_data and not yandex_data:
+                    print(f"  SKIP — нет ЦИАН, сайт/Яндекс не дали данных")
+                    skipped.append(name)
+                    sheets.upsert_raw(ss, name, url, "", "", status="SKIP")
+                    if i < len(projects):
+                        browser.random_delay()
+                    continue
 
                 sheets.upsert_raw(ss, name, url, raw_text, raw_site_text, status="OK")
 

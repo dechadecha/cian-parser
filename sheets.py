@@ -50,11 +50,19 @@ def read_справочник(ss):
     ws = ss.worksheet(config.SHEET_СПРАВОЧНИК)
     rows = ws.get_all_values()
     projects = []
+
+    def _col(r, idx):
+        return r[idx].strip() if len(r) > idx else ""
+
     for row in rows[1:]:
-        if len(row) < 2 or not row[config.COL_ПРОЕКТ] or not row[config.COL_ЦИАН_URL]:
+        name = _col(row, config.COL_ПРОЕКТ)
+        cian = _col(row, config.COL_ЦИАН_URL)
+        site = _col(row, config.COL_САЙТ_URL)
+        yand = _col(row, config.COL_ЯНДЕКС_URL)
+        # Нужно имя и хотя бы один рабочий источник (ЦИАН / сайт / Яндекс).
+        # Строки где ЦИАН = «auto»/пусто, но есть сайт/Яндекс — тоже берём.
+        if not name or not (cian.startswith("http") or site.startswith("http") or yand.startswith("http")):
             continue
-        def _col(r, idx):
-            return r[idx].strip() if len(r) > idx else ""
 
         projects.append({
             "проект":           _col(row, config.COL_ПРОЕКТ),
