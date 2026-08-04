@@ -66,11 +66,47 @@ def _extract_deadline(text: str) -> str:
     return ""
 
 
+# Девел. метрики, идущие СРАЗУ после имени главного застройщика в блоке
+# «Об объекте» (Топ-4 застройщиков / 191 дом в 35 ЖК / Сдано / Строятся).
+# По ним отличаем главный блок от карусели «похожие ЖК» (там после имени
+# идёт название ЖК + метро, метрик нет).
+_DEV_STATS = re.compile(r"Топ-\d|в рейтинге|\d+\s*дом|сдано|строят", re.IGNORECASE)
+# Имя-описание, а не название компании («Застройщик известен своим…»).
+_DEV_JUNK = re.compile(
+    r"^(известен|работает|возвод|специализ|основан|сохранил|решил|катего|это|—)",
+    re.IGNORECASE,
+)
+
+
+def _clean_dev(name: str) -> str:
+    name = re.sub(r"\s*\+\s*ещё\s*\d+.*$", "", name)          # хвост «+ ещё 1»
+    name = name.replace("«", "").replace("»", "").replace('"', "").strip()
+    return _clean(name)
+
+
 def _extract_developer(text: str) -> str:
-    """Формат: "Застройщик ГК «Основа»"."""
-    m = re.search(r"застройщик\s+([^\n]{3,60}?)(?:\n|$)", text, re.IGNORECASE)
-    if m:
-        return _clean(m.group(1))
+    """Имя главного застройщика из блока «Об объекте» на Яндексе.
+
+    Формат в тексте: "Застройщик MR\\nТоп-4\\n…" или
+    "Застройщик «СТРАНА Девелопмент» + ещё 1\\n10 сдано16 строят".
+    """
+    # 1) Имя, за которым идут девелоперские метрики → это главный блок,
+    #    а не карусель «похожие» (её пропускаем).
+    for m in re.finditer(r"[Зз]астройщик\s+([^\n]{2,60})", text):
+        name = m.group(1).strip()
+        if _DEV_JUNK.match(name):
+            continue
+        before = text[max(0, m.start() - 30):m.start()].lower()
+        if "специализ" in before:   # НАО «СЗ …» — юрлицо-застройщик, не бренд
+            continue
+        if _DEV_STATS.search(text[m.end():m.end() + 80]):
+            return _clean_dev(name)
+    # 2) Запасной: первое вменяемое «Застройщик <Имя>» (не описание, не юрлицо).
+    for m in re.finditer(r"[Зз]астройщик\s+([^\n]{2,60})", text):
+        name = m.group(1).strip()
+        before = text[max(0, m.start() - 30):m.start()].lower()
+        if not _DEV_JUNK.match(name) and "специализ" not in before:
+            return _clean_dev(name)
     return ""
 
 
