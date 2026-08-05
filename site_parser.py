@@ -176,6 +176,16 @@ def _extract_mortgage(text: str) -> str:
     return ""
 
 
+# Мусор после сути рассрочки — формы заявки, кнопки. Обрезаем по ним, иначе
+# жадный хвост засасывает «Имя Введите имя Телефон … Оставить заявку».
+_INSTALL_STOP = re.compile(
+    r"\s*(?:Имя\b|Фамили|Телефон|Введите|Оставит|Оставьте|Заявк|Я\s+соглас|"
+    r"E-?mail|Почт|Номер\b|Позвонит|Перезвон|Показать|Отправ|Согласи|"
+    r"Нажима|Политик|обработк)",
+    re.IGNORECASE,
+)
+
+
 def _extract_installment(text: str) -> str:
     """Рассрочка с сайта."""
     patterns = [
@@ -187,7 +197,11 @@ def _extract_installment(text: str) -> str:
     for pat in patterns:
         m = re.search(pat, text, re.IGNORECASE)
         if m:
-            return _clean(m.group(0))[:150]
+            val = m.group(0)
+            cut = _INSTALL_STOP.search(val)
+            if cut:
+                val = val[:cut.start()]
+            return _clean(val).rstrip(" ,;–—-")[:150]
     return ""
 
 
