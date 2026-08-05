@@ -219,7 +219,7 @@ def _plural_dom(n: int) -> str:
 def _extract_developer_profile(text: str) -> str:
     """Портрет застройщика: стаж, сдано, строит, рейтинг."""
     parts = []
-    m = re.search(r"Работает с\s+(\d{4})\s+года", text)
+    m = re.search(r"Работает с\s+(\d{4})(?:\s+года)?", text)
     if m:
         parts.append(f"с {m.group(1)} г.")
     m = re.search(r"Сдал\s+(\d+)\s+дом\w*\s+в\s+(\d+)\s+ЖК", text)
@@ -276,10 +276,15 @@ def parse_cian_page(html: str, project_name: str, циан_url: str, сайт_ur
         цены = f"{цены}\n\n{analytics}" if цены else analytics
 
     # ── Застройщик ────────────────────────────────────────────────────────
-    застройщик = _dn(soup, "BasicInfoLink")
+    # Новая разметка ЦИАН: BuilderLink (чистое имя «ГК ФСК») / BuilderItem /
+    # Builder. Старая: BasicInfoLink / BuilderInfoItem. Пробуем все.
+    застройщик = _dn(soup, "BuilderLink") or _dn(soup, "BasicInfoLink")
     if not застройщик:
-        bi = _dn(soup, "BuilderInfoItem")
-        застройщик = re.sub(r"^Застройщик\s*", "", bi).strip()
+        bi = _dn(soup, "BuilderItem") or _dn(soup, "BuilderInfoItem") or _dn(soup, "Builder")
+        bi = re.sub(r"^Застройщик\s*", "", bi).strip()
+        # «ГК ФСК Строит 84 дома…» / «ГК ФСК 4,4 Надежный…» → имя до метрик/рейтинга
+        m = re.match(r"(.+?)\s+(?:Строит|Сдал|Работает|Надежный|\d[,.]\d)", bi)
+        застройщик = (m.group(1) if m else bi).strip()
 
     # ── Срок сдачи ────────────────────────────────────────────────────────
     срок_сдачи = ""
