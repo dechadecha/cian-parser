@@ -86,17 +86,30 @@ def remove_pid():
         pass
 
 
-def fetch_with_retry(url: str, wait_selector: str = None, block_scripts: bool = False) -> str | None:
-    """Загружает страницу, перебирая все прокси из proxies.txt."""
-    try:
-        html = browser.fetch_page_sync(url, wait_selector=wait_selector, block_scripts=block_scripts)
+def fetch_with_retry(url: str, wait_selector: str = None, block_scripts: bool = False,
+                     min_len: int = 5000, tries: int = 1) -> str | None:
+    """Загружает страницу (перебор прокси — внутри browser).
+
+    ЦИАН для ЖК иногда отдаёт «лёгкую» неполную страницу (~40 КБ вместо ~700 КБ,
+    без таблицы лотов/характеристик) — зависит от прокси/кэша. Если пришла
+    короче min_len — пробуем ещё раз другим прокси (до tries раз). Полную не
+    дождались — возвращаем лучшую из полученных (лучше, чем ничего)."""
+    best = None
+    for attempt in range(max(1, tries)):
+        try:
+            html = browser.fetch_page_sync(url, wait_selector=wait_selector, block_scripts=block_scripts)
+        except Exception as e:
+            print(f"  ⚠️  Не удалось загрузить: {str(e)[:120]}")
+            continue
         if len(html) < 5000:
             print(f"  ⚠️  Страница слишком короткая ({len(html)} байт) — возможно блокировка")
-            return None
-        return html
-    except Exception as e:
-        print(f"  ⚠️  Не удалось загрузить: {str(e)[:120]}")
-        return None
+            continue
+        if len(html) >= min_len:
+            return html
+        best = html  # неполная, но приемлемая — запомним и попробуем ещё
+        if attempt < tries - 1:
+            print(f"  ⚠️  Неполная страница ({len(html)//1000} КБ), пробуем другой прокси ({attempt+1}/{tries})")
+    return best
 
 
 def run(filter_name: str = None, limit: int = None, resume: bool = False):
@@ -157,7 +170,10 @@ def _run(filter_name: str = None, limit: int = None, resume: bool = False):
             obj_type = _url_type(url)
             print(f"  тип: {obj_type}")
             if obj_type == "zhk":
-                html = fetch_with_retry(url, wait_selector=CIAN_READY_SELECTOR, block_scripts=True)
+                # ЦИАН-ЖК: требуем полную страницу (лёгкий ~40КБ вариант без
+                # таблицы лотов отбраковываем и берём другой прокси)
+                html = fetch_with_retry(url, wait_selector=CIAN_READY_SELECTOR,
+                                        block_scripts=True, min_len=120000, tries=4)
             else:
                 # КП и коммерция — SPA, берём innerText (JS нужен)
                 try:
