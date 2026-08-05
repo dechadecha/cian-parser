@@ -331,6 +331,33 @@ def clean_raw_text(text: str) -> str:
     return text
 
 
+# Пометка для поля, которого нет НИ в одном источнике (ЦИАН/сайт/Яндекс).
+# Чтобы человек видел: это не «не обработано», а «искали — не нашли».
+NOT_FOUND = "данные не найдены (ЦИАН/сайт/Яндекс)"
+
+
+def _is_blank(v: str) -> bool:
+    return (not v) or (not v.strip()) or (v.strip() == NOT_FOUND)
+
+
+def strip_placeholder(v: str) -> str:
+    """NOT_FOUND → '' — чтобы при перечтении ячейки/мерже он считался пустым."""
+    return "" if _is_blank(v) else v
+
+
+def richest_first(*values: str) -> list:
+    """Непустые значения (без плейсхолдера), богатейшее (длиннее) — первым.
+    Списочные merge_* берут первое как базу → так база самая полная, а дедуп
+    срезает почти-повторы из более бедных источников."""
+    vals = [v.strip() for v in values if not _is_blank(v)]
+    return sorted(vals, key=len, reverse=True)
+
+
+def mark_if_empty(v: str) -> str:
+    """Пусто/плейсхолдер → NOT_FOUND; иначе значение как есть."""
+    return v if not _is_blank(v) else NOT_FOUND
+
+
 def merge_floors(*values: str) -> str:
     """
     Мерж этажности: «Этажность 5–31, 5 корпусов» и «Этажность от 5 до 31» —

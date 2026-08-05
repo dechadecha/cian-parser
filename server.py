@@ -237,7 +237,8 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=
                     continue
                 cur_row = lib_data[row_i - 1] if row_i - 1 < len(lib_data) else []
                 def _cur(idx):
-                    return cur_row[idx].strip() if len(cur_row) > idx else ""
+                    v = cur_row[idx].strip() if len(cur_row) > idx else ""
+                    return _sp.strip_placeholder(v)   # пометку «не найдено» — как пусто
 
                 # Отделка идёт в L к видовым (Q — ручные комментарии, НЕ трогаем)
                 отделка_haiku = r.get("отделка", "")
@@ -247,11 +248,13 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=
                     r.get("видовые",""), r.get("технические",""),
                     r.get("паркинг",""), отделка_haiku,
                 ]))
-                инфра   = _sp.merge_features(_cur(10), r.get("инфраструктура",""))  # K
-                видовые = _sp.merge_features(_cur(11), видовые_haiku)               # L
-                метро   = _sp.merge_metro(_cur(12), r.get("метро",""))             # M
-                статус  = _sp.merge_features(_cur(13), r.get("статус",""))         # N
-                акции   = _sp.merge_features(_cur(14), r.get("акции",""))          # O
+                # ЦИАН/сайт/Яндекс (уже в ячейке) — база, Haiku добирает уникальное;
+                # если и после Haiku пусто → пометка «не найдено».
+                инфра   = _sp.mark_if_empty(_sp.merge_infra(_cur(10), r.get("инфраструктура","")))    # K
+                видовые = _sp.mark_if_empty(_sp.merge_features(_cur(11), видовые_haiku))               # L
+                метро   = _sp.mark_if_empty(_sp.merge_metro(_cur(12), r.get("метро","")))             # M
+                статус  = _sp.mark_if_empty(_sp.merge_features(_cur(13), r.get("статус","")))         # N
+                акции   = _sp.mark_if_empty(_sp.merge_features(_cur(14), r.get("акции","")))          # O
 
                 # Планировки — в I (Цены за лот) через пустую строку от цен;
                 # старый блок «Планировки: …» срезаем, чтобы не копился при перепрогонах
