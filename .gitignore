@@ -1,6 +1,9 @@
 # Секреты — никогда в git
 service_account.json
 .env
+
+# Внутренний гайд для Claude Code — остаётся локально, не в публичном репо
+CLAUDE.md
 proxys_55820.txt
 proxies.txt
 secrets-local.txt
