@@ -70,7 +70,7 @@ A: Проект | B: ЦИАН URL | C: Сырой текст ЦИАН | D: Сы�
 
 ```
 Alia | https://zhk-alia-i.cian.ru/ | https://alia.moscow/ | Москва/МО |
-VERY на Ботанической | https://zhk-very-i.cian.ru/ | https://gk-osnova.ru/very-botsad | Москва/МО |
+ЖК Пример | https://zhk-primer-i.cian.ru/ | https://gk-example.ru/primer | Москва/МО |
 Одинбург | https://zhk-odinburg-odintsovo-i.cian.ru/ | https://odinburg.ru/ | Одинцово, МО |
 ```
 

@@ -9,8 +9,8 @@ from bs4 import BeautifulSoup
 
 import browser
 
-URL = "https://zhk-very-i.cian.ru/"
-HTML_FILE = "debug_very.html"
+URL = "https://zhk-primer-i.cian.ru/"
+HTML_FILE = "debug_example.html"
 
 
 def fetch_and_save():

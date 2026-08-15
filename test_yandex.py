@@ -3,7 +3,7 @@ sys.path.insert(0, '/home/kerto/cian_parser')
 import browser
 from bs4 import BeautifulSoup
 
-for query in ['ЖК VERY Москва', 'ЖК Малевич Москва']:
+for query in ['ЖК Пример Москва', 'ЖК Образец Москва']:
     url = f'https://yandex.ru/search/direct?text={query.replace(" ", "+")}&filters_docs=direct_cm&lr=213'
     print(f'\n=== {query} ===')
     try:
