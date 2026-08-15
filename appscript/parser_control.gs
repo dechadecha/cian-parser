@@ -281,11 +281,19 @@ function parserBuildTabs() {
     }
   }
 
-  var created = 0;
+  var created = 0, skipped = 0;
   for (var c = PARSER_CFG.DATA_COL - 1; c < numCols; c++) {
     var dev   = _pStr(devRow[c]);
     var brand = _pStr(bRow[c]);
     if (!brand) continue;
+
+    var tabName  = _pTabName(dev, brand);
+    var tabColor = devColorMap[dev] || PARSER_CFG.TAB_COLORS[0];
+
+    // Только новые: существующую вкладку НЕ трогаем — сохраняем её данные,
+    // формулы и форматы. Чтобы пересоздать конкретную матрицу — удали её
+    // вручную и запусти снова, создастся как новая.
+    if (ss.getSheetByName(tabName)) { skipped++; continue; }
 
     var comps = [];
     for (var r = PARSER_CFG.COMP_START - 1; r < data.length; r++) {
@@ -293,17 +301,13 @@ function parserBuildTabs() {
       if (v) comps.push(v);
     }
 
-    var tabName  = _pTabName(dev, brand);
-    var tabColor = devColorMap[dev] || PARSER_CFG.TAB_COLORS[0];
-    var sheet    = ss.getSheetByName(tabName);
-    if (sheet) { sheet.clearContents(); sheet.clearFormats(); }
-    else       { sheet = ss.insertSheet(tabName); }
-
+    var sheet = ss.insertSheet(tabName);
     _pBuildTable(sheet, dev, brand, comps, tabColor);
     created++;
   }
 
-  SpreadsheetApp.getUi().alert('Создано / обновлено вкладок: ' + created +
+  SpreadsheetApp.getUi().alert('Создано новых вкладок: ' + created +
+    ' · пропущено существующих: ' + skipped +
     '\n\nДальше → «Подтянуть формулы на вкладки»');
 }
 
@@ -331,7 +335,7 @@ function parserInjectFormulas() {
     return PARSER_CFG.PARAMS.indexOf(paramName) + 4;
   }
 
-  var injected = 0;
+  var injected = 0, skipped = 0;
   for (var c = PARSER_CFG.DATA_COL - 1; c < numCols; c++) {
     var dev   = _pStr(devRow[c]);
     var brand = _pStr(bRow[c]);
@@ -346,6 +350,10 @@ function parserInjectFormulas() {
     var tabName = _pTabName(dev, brand);
     var sheet   = ss.getSheetByName(tabName);
     if (!sheet) continue;
+
+    // Уже заполненную формулами вкладку не трогаем — тянем только на новые.
+    // Признак «уже заполнена» — формула в первой ячейке данных бренда (R3C2).
+    if (sheet.getRange(3, 2).getFormula()) { skipped++; continue; }
 
     var allProjects = [brand].concat(comps);
     for (var pi = 0; pi < allProjects.length; pi++) {
@@ -367,7 +375,8 @@ function parserInjectFormulas() {
     injected++;
   }
 
-  SpreadsheetApp.getUi().alert('Формулы подтянуты на ' + injected + ' вкладок.');
+  SpreadsheetApp.getUi().alert('Формулы подтянуты на новые вкладки: ' + injected +
+    ' · пропущено уже заполненных: ' + skipped + '.');
 }
 
 // ═══════════════════════════════════════════════════════════════
