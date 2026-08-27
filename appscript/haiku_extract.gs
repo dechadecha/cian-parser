@@ -1,10 +1,10 @@
 // ═══════════════════════════════════════════════════════════════
-//  Haiku Web App — разбор сырых текстов сайтов застройщиков
+//  Gemini Web App — разбор сырых текстов сайтов застройщиков
 //
 //  Деплой: Развернуть → Новое развёртывание → Тип: Веб-приложение
-//          Выполнять как: Я (denis.golub.1995@gmail.com)
+//          Выполнять как: Я
 //          Доступ: Все
-//  После деплоя скопировать URL и вписать в server.py: HAIKU_WEBAPP_URL
+//  После деплоя скопировать URL и вписать в .env: LLM_WEBAPP_URL
 //
 //  ВПС вызывает POST /exec с JSON:
 //    { secret: "<SERVER_SECRET из Script Properties>", projects: [ {name, raw_site}, ... ] }
@@ -17,15 +17,14 @@
 // LEGACY_SECRET — для безостановочной ротации: на время миграции впиши сюда
 // старый секрет, после перевода всех клиентов на новый — верни ''.
 var _HP = PropertiesService.getScriptProperties();
-var HAIKU_SECRET  = _HP.getProperty('SERVER_SECRET') || '';
+var LLM_SECRET    = _HP.getProperty('SERVER_SECRET') || '';
 var LEGACY_SECRET = '';
-var HAIKU_MODEL   = 'claude-haiku-4-5-20251001';
-var HAIKU_BATCH   = 40;   // проектов за один вызов Web App
-var HAIKU_TIMEOUT = 25;   // секунд на один запрос к Haiku
+var LLM_MODEL = _HP.getProperty('GEMINI_MODEL') || 'gemini-3.6-flash';
+var LLM_BATCH = parseInt(_HP.getProperty('LLM_BATCH') || '20', 10);
 
-// Дневной потолок разобранных проектов — жёсткий лимит расхода CLAUDE_API_KEY
-// даже при утёкшем секрете. Переопределяется Script Property HAIKU_DAILY_MAX.
-var HAIKU_DAILY_MAX = parseInt(_HP.getProperty('HAIKU_DAILY_MAX') || '600', 10);
+// Дневной потолок разобранных проектов — жёсткий лимит расхода GEMINI_API_KEY.
+// Старое HAIKU_DAILY_MAX читается только для обратной совместимости.
+var LLM_DAILY_MAX = parseInt(_HP.getProperty('LLM_DAILY_MAX') || _HP.getProperty('HAIKU_DAILY_MAX') || '600', 10);
 
 
 // Возвращает true и резервирует n проектов, если дневной лимит не превышен.
@@ -34,20 +33,20 @@ function _dailyQuotaOk(n) {
   try { lock.waitLock(5000); } catch (e) { return true; }  // не блокируем при контеншене
   try {
     var today = Utilities.formatDate(new Date(), 'Europe/Moscow', 'yyyy-MM-dd');
-    var raw = _HP.getProperty('HAIKU_COUNTER');
+    var raw = _HP.getProperty('LLM_COUNTER');
     var c = {};
     try { c = raw ? JSON.parse(raw) : {}; } catch (_) { c = {}; }
     if (c.date !== today) c = { date: today, count: 0 };
-    if (c.count + n > HAIKU_DAILY_MAX) return false;
+    if (c.count + n > LLM_DAILY_MAX) return false;
     c.count += n;
-    _HP.setProperty('HAIKU_COUNTER', JSON.stringify(c));
+    _HP.setProperty('LLM_COUNTER', JSON.stringify(c));
     return true;
   } finally {
     lock.releaseLock();
   }
 }
 
-var HAIKU_PROMPT = `Ты аналитик рынка недвижимости. Тебе дан сырой текст с сайта жилого комплекса.
+var LLM_PROMPT = `Ты аналитик рынка недвижимости. Тебе дан сырой текст с сайта жилого комплекса.
 Извлеки следующие поля и верни ТОЛЬКО валидный JSON без markdown-обёртки:
 
 {
@@ -70,11 +69,39 @@ var HAIKU_PROMPT = `Ты аналитик рынка недвижимости. �
 - «Приватный двор» упоминай в статусе только если в тексте есть явные признаки закрытой территории (контроль доступа, КПП, закрытый двор).`;
 
 
+// Отдельный промпт для АПАРТ-ОТЕЛЕЙ / комплексов апартаментов (не классический ЖК).
+// У таких объектов на ЦИАН обычно нет карточки, поэтому весь набор тянем с сайта.
+var LLM_PROMPT_APART = `Ты аналитик рынка недвижимости. Дан сырой текст с сайта АПАРТ-ОТЕЛЯ или комплекса апартаментов (это НЕ обычный ЖК). Извлеки поля и верни ТОЛЬКО валидный JSON без markdown-обёртки:
+
+{
+  "застройщик": "название девелопера/застройщика как в тексте (напр. «Атлас Девелопмент») — или пусто",
+  "ук": "название управляющей компании (УК), если указана — ТОЛЬКО название, без слов «управляющая компания» — или пусто",
+  "тип": "тип объекта одной фразой: апарт-отель / сервисные апартаменты / инвестиционные апартаменты + класс (премиум/бизнес/элитный) как в тексте",
+  "лоты": "число номеров/юнитов и их форматы: напр. «272 номера; юниты Superior/DeLuxe/Lux 24–196,5 м²»; площади если есть — или пусто",
+  "этажность": "этажность и число корпусов: напр. «6 этажей, 7 корпусов» — или пусто",
+  "цена": "цена: «от X млн ₽», ₽/м² если есть — или пусто",
+  "срок": "срок сдачи, либо «сдан» с датой ввода в эксплуатацию как в тексте — или пусто",
+  "доходность": "инвестиционные параметры сдачи в аренду: схема дохода (напр. 60/40, 60% собственнику), ADR, загрузка, окупаемость, гарантированный доход — всё что есть — или пусто",
+  "отделка": "отделка/меблировка: с отделкой, с мебелью, умный дом, панорамное остекление — или пусто",
+  "инфраструктура": "крупные объекты комплекса: термальный/СПА-комплекс (с площадью), бассейны, рестораны, лобби, ski in/out — или пусто",
+  "локация": "расположение и удалённость до ключевых точек: до моря/пляжа/набережной/подъёмника/центра в минутах или метрах как в тексте (напр. «500 м до моря; у канатной дороги; Роза Плато 1100 м») — или пусто",
+  "видовые": "видовые характеристики: панорамные окна, балконы-террасы, вид на море/горы — или пусто",
+  "статус": "признаки закрытости/клубности: закрытый клуб, бутик-формат, приватность, охрана — или пусто",
+  "акции": "скидки/спецпредложения/рассрочка если есть — или пусто"
+}
+
+Правила:
+- Поля, которых нет в тексте — строго пустая строка "".
+- Не придумывай то, чего нет в тексте.
+- Пиши по-русски полными фразами из текста, не сжимай до одного слова.
+- «доходность» — это про инвестиционный доход апартаментов (сдача в аренду через УК), НЕ про ипотеку заёмщика.`;
+
+
 function doPost(e) {
   try {
     var body = JSON.parse(e.postData.contents);
 
-    if (!HAIKU_SECRET || (body.secret !== HAIKU_SECRET && (!LEGACY_SECRET || body.secret !== LEGACY_SECRET))) {
+    if (!LLM_SECRET || (body.secret !== LLM_SECRET && (!LEGACY_SECRET || body.secret !== LEGACY_SECRET))) {
       return _jsonResp(403, { error: 'forbidden' });
     }
 
@@ -83,16 +110,16 @@ function doPost(e) {
       return _jsonResp(200, { results: [] });
     }
 
-    var apiKey = _HP.getProperty('CLAUDE_API_KEY');
+    var apiKey = _HP.getProperty('GEMINI_API_KEY');
     if (!apiKey) {
-      return _jsonResp(500, { error: 'CLAUDE_API_KEY not set in Script Properties' });
+      return _jsonResp(500, { error: 'GEMINI_API_KEY not set in Script Properties' });
     }
 
-    var batch = projects.slice(0, HAIKU_BATCH);
+    var batch = projects.slice(0, LLM_BATCH);
 
     // Дневной лимит: жёсткий потолок расхода токенов.
     if (!_dailyQuotaOk(batch.length)) {
-      return _jsonResp(429, { error: 'daily quota exceeded', limit: HAIKU_DAILY_MAX });
+      return _jsonResp(429, { error: 'daily quota exceeded', limit: LLM_DAILY_MAX });
     }
 
     var results = [];
@@ -100,7 +127,7 @@ function doPost(e) {
 
     for (var i = 0; i < batch.length; i++) {
       var proj = batch[i];
-      var extracted = _callHaiku(apiKey, proj.name, proj.raw_site || '');
+      var extracted = _callGemini(apiKey, proj.name, proj.raw_site || '', proj.apart);
       if (extracted._usage) {
         usage.input  += extracted._usage.input  || 0;
         usage.output += extracted._usage.output || 0;
@@ -113,7 +140,7 @@ function doPost(e) {
     return _jsonResp(200, {
       results: results,
       processed: results.length,
-      remaining: Math.max(0, projects.length - HAIKU_BATCH),
+      remaining: Math.max(0, projects.length - LLM_BATCH),
       usage: usage,
     });
 
@@ -123,48 +150,74 @@ function doPost(e) {
 }
 
 
-function _callHaiku(apiKey, projectName, rawText) {
+function _callGemini(apiKey, projectName, rawText, apart) {
   if (!rawText || rawText.length < 100) {
-    return { видовые:'', технические:'', паркинг:'', инфраструктура:'', статус:'', акции:'', отделка:'' };
+    return {};
   }
 
   var userMsg = 'Проект: ' + projectName + '\n\nТекст сайта:\n' + rawText.slice(0, 6000);
 
+  var keys = apart
+    ? ['застройщик','ук','тип','лоты','этажность','цена','срок','доходность','отделка','инфраструктура','локация','видовые','статус','акции']
+    : ['видовые','технические','паркинг','инфраструктура','метро','статус','акции','отделка','планировки'];
+  var properties = {};
+  keys.forEach(function(key) { properties[key] = { type: 'STRING' }; });
   var payload = {
-    model: HAIKU_MODEL,
-    max_tokens: 1500,
-    messages: [{ role: 'user', content: userMsg }],
-    system: HAIKU_PROMPT,
+    systemInstruction: { parts: [{ text: apart ? LLM_PROMPT_APART : LLM_PROMPT }] },
+    contents: [{ role: 'user', parts: [{ text: userMsg }] }],
+    generationConfig: {
+      maxOutputTokens: 4000,
+      thinkingConfig: { thinkingLevel: 'minimal' },
+      responseMimeType: 'application/json',
+      responseSchema: { type: 'OBJECT', properties: properties, required: keys }
+    }
   };
 
-  var resp = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
-    method: 'post',
-    contentType: 'application/json',
-    headers: {
-      'x-api-key': apiKey,
-      'anthropic-version': '2023-06-01',
-    },
-    payload: JSON.stringify(payload),
-    muteHttpExceptions: true,
-  });
+  var url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
+    encodeURIComponent(LLM_MODEL) + ':generateContent';
+  var resp;
+  for (var attempt = 0; attempt < 3; attempt++) {
+    resp = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { 'x-goog-api-key': apiKey },
+      payload: JSON.stringify(payload),
+      muteHttpExceptions: true
+    });
+    var code = resp.getResponseCode();
+    if (code === 200) break;
+    if (code !== 429 && code < 500) break;
+    Utilities.sleep((attempt + 1) * 3000);
+  }
 
   if (resp.getResponseCode() !== 200) {
-    return { error: 'Haiku API ' + resp.getResponseCode() };
+    return {
+      error: 'Gemini API ' + resp.getResponseCode(),
+      details: resp.getContentText().slice(0, 800),
+      model: LLM_MODEL
+    };
   }
 
   try {
     var full = JSON.parse(resp.getContentText());
-    var content = full.content[0].text.trim();
+    var content = full.candidates[0].content.parts[0].text.trim();
     // убираем возможный ```json ... ``` если модель всё же обернула
     content = content.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
     var parsed = JSON.parse(content);
     // реальный расход токенов из ответа API
-    if (full.usage) {
-      parsed._usage = { input: full.usage.input_tokens || 0, output: full.usage.output_tokens || 0 };
-    }
+    var usage = full.usageMetadata || {};
+    parsed._usage = {
+      input: usage.promptTokenCount || 0,
+      output: usage.candidatesTokenCount || 0
+    };
     return parsed;
-  } catch (_) {
-    return { error: 'parse error' };
+  } catch (err) {
+    var candidate = full && (full.candidates || [])[0] || {};
+    return {
+      error: 'Gemini parse error: ' + err.message,
+      finishReason: candidate.finishReason || '',
+      raw: content ? content.slice(0, 800) : ''
+    };
   }
 }
 
@@ -177,11 +230,35 @@ function _jsonResp(code, data) {
 
 
 // ── Тест из редактора (запусти вручную, проверь логи) ──────────
-function testHaiku() {
-  var apiKey = PropertiesService.getScriptProperties().getProperty('CLAUDE_API_KEY');
-  var result = _callHaiku(apiKey, 'Тестовый ЖК',
+function testGemini() {
+  var apiKey = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
+  var result = _callGemini(apiKey, 'Тестовый ЖК',
     'ЖК бизнес-класса с панорамными видами. Подземный паркинг на 200 машин с зарядками для электромобилей. ' +
     'Фитнес-центр, бассейн, СПА. Двор без машин, консьерж. Отделка white box, пакет "Классик" с мебелью. ' +
     'Скидка 5% при 100% оплате. Квартиры сдаются с вентиляцией и тёплым полом.');
   Logger.log(JSON.stringify(result, null, 2));
+}
+
+
+// Показывает модели, реально доступные текущему GEMINI_API_KEY.
+function testGeminiModels() {
+  var apiKey = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
+  var resp = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+    method: 'get',
+    headers: { 'x-goog-api-key': apiKey },
+    muteHttpExceptions: true
+  });
+  Logger.log('HTTP ' + resp.getResponseCode());
+  if (resp.getResponseCode() !== 200) {
+    Logger.log(resp.getContentText());
+    return;
+  }
+  var data = JSON.parse(resp.getContentText());
+  var names = (data.models || []).filter(function(model) {
+    return (model.supportedGenerationMethods || []).indexOf('generateContent') >= 0;
+  }).map(function(model) {
+    return model.name.replace(/^models\//, '');
+  });
+  Logger.log('GEMINI_MODEL property: ' + (PropertiesService.getScriptProperties().getProperty('GEMINI_MODEL') || '(не задано)'));
+  Logger.log('Доступные generateContent-модели:\n' + names.join('\n'));
 }

@@ -32,13 +32,14 @@ SECRET      = os.getenv("SERVER_SECRET", "")
 # старый секрет, после перевода всех клиентов — убери.
 LEGACY_SECRET = os.getenv("LEGACY_SECRET", "")
 _ACCEPTED_SECRETS = {s for s in (SECRET, LEGACY_SECRET) if s}
-# Секрет для POST в Haiku Web App (тело запроса). По умолчанию = наш серверный.
-HAIKU_SECRET = os.getenv("HAIKU_SECRET", SECRET)
+# Секрет для POST в LLM Web App (тело запроса). Старое имя оставлено как fallback.
+LLM_SECRET = os.getenv("LLM_SECRET", os.getenv("HAIKU_SECRET", SECRET))
 PORT        = int(os.getenv("SERVER_PORT", "3010"))
 STATUS_FILE = os.getenv("STATUS_FILE", "/tmp/cian_status.json")
-HAIKU_WEBAPP_URL = os.getenv(
-    "HAIKU_WEBAPP_URL",
-    "https://script.google.com/macros/s/AKfycbxGK44kmPcNI1ckyfKyLXtbi6CB1H5TuCO_NwP6txLwsTchKthKTrO1feCUHYPgmZY2Fw/exec",
+LLM_BATCH_SIZE = int(os.getenv("LLM_BATCH_SIZE", "20"))
+LLM_WEBAPP_URL = os.getenv(
+    "LLM_WEBAPP_URL",
+    os.getenv("HAIKU_WEBAPP_URL", ""),
 )
 
 # Паттерны процессов парсера, которые надо гасить при новом запуске.
@@ -138,17 +139,19 @@ def _stop_current():
     _state["proc"] = None
 
 
-# ── Haiku: разбор сырых текстов сайтов через Apps Script Web App ─
-def _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=None):
-    """Вызывает Haiku Web App батчами пока remaining > 0."""
+# ── LLM: разбор сырых текстов сайтов через Apps Script Web App ─
+def _run_llm_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=None):
+    """Вызывает LLM Web App батчами, пока не обработаны все проекты."""
     import gspread
     from google.oauth2.service_account import Credentials
 
     _write_status("РАБОТАЕТ", command=command_label,
-                  progress="Haiku: читаем сырые тексты...", log_lines=log_lines)
-    log_lines.append("[2/4] Разбор сайтов через Haiku...")
+                  progress="ИИ: читаем сырые тексты...", log_lines=log_lines)
+    log_lines.append("[2/4] Разбор сайтов через Gemini...")
 
     try:
+        if not LLM_WEBAPP_URL:
+            raise RuntimeError("LLM_WEBAPP_URL не задан в .env")
         scopes = ["https://www.googleapis.com/auth/spreadsheets"]
         creds = Credentials.from_service_account_file(
             os.path.join(os.path.dirname(os.path.abspath(__file__)), "service_account.json"),
@@ -158,6 +161,22 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=
         import config as _cfg
         ss = client.open_by_key(spreadsheet_id or _cfg.SPREADSHEET_ID)
 
+        # Апарт-детект: в Справочнике «Примечание» (E) содержит «апарт» или «отель».
+        # Для таких проектов Gemini тянет с сайта расширенный набор (застройщик/УК/
+        # номера/этажность/цены/срок/доходность/локация) — у апарт-отелей ЦИАН обычно нет.
+        apart_set = set()
+        try:
+            _dir_rows = ss.worksheet(_cfg.SHEET_СПРАВОЧНИК).get_all_values()
+            for _dr in _dir_rows[1:]:
+                _nm = _dr[_cfg.COL_ПРОЕКТ].strip() if len(_dr) > _cfg.COL_ПРОЕКТ else ""
+                _pr = _dr[_cfg.COL_ПРИМЕЧАНИЕ].lower() if len(_dr) > _cfg.COL_ПРИМЕЧАНИЕ else ""
+                if _nm and ("апарт" in _pr or "отель" in _pr):
+                    apart_set.add(_nm)
+        except Exception as _e:
+            log_lines.append(f"  (апарт-детект: Справочник не прочитан: {str(_e)[:80]})")
+        if apart_set:
+            log_lines.append(f"  Апарт-режим: {len(apart_set)} проектов")
+
         # Читаем Сырые_данные: name=col A, raw_site=col D
         ws_raw = ss.worksheet(_cfg.SHEET_СЫРЫЕ)
         rows = ws_raw.get_all_values()
@@ -166,13 +185,13 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=
             name = row[0].strip() if len(row) > 0 else ""
             raw_site = row[3].strip() if len(row) > 3 else ""
             if name and raw_site:
-                projects.append({"name": name, "raw_site": raw_site})
+                projects.append({"name": name, "raw_site": raw_site, "apart": name in apart_set})
 
         if not projects:
-            log_lines.append("  Нет сырых текстов для разбора Haiku — пропускаем")
+            log_lines.append("  Нет сырых текстов для ИИ-разбора — пропускаем")
             return
 
-        log_lines.append(f"  Haiku: {len(projects)} проектов с текстом сайта")
+        log_lines.append(f"  Gemini: {len(projects)} проектов с текстом сайта")
 
         # Читаем Библиотека_данных для upsert
         ws_lib = ss.worksheet(_cfg.SHEET_БИБЛИОТЕКА)
@@ -184,33 +203,38 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=
             if row and row[0]:
                 lib_index[row[0]] = i
 
-        # Для RUN_RESUME — пропускаем проекты где статус (col N, idx 13) уже заполнен
+        # Для RUN_RESUME — пропускаем проекты где статус (col N, idx 13) заполнен
+        # РЕАЛЬНЫМИ данными; пометку «данные не найдены» считаем «не готово»,
+        # чтобы апарты и пустышки перепрогонялись при докачке.
+        import site_parser as _sp0
         resume_mode = cmd == "RUN_RESUME"
         if resume_mode:
-            projects = [p for p in projects if not (
-                lib_index.get(p["name"]) and
-                len(lib_data[lib_index[p["name"]] - 1]) > 13 and
-                lib_data[lib_index[p["name"]] - 1][13].strip()
-            )]
-            log_lines.append(f"  Haiku resume: {len(projects)} проектов без статуса")
+            def _done(p):
+                ri = lib_index.get(p["name"])
+                if not ri:
+                    return False
+                row = lib_data[ri - 1]
+                return bool(_sp0.strip_placeholder(row[13].strip())) if len(row) > 13 else False
+            projects = [p for p in projects if not _done(p)]
+            log_lines.append(f"  Gemini resume: {len(projects)} проектов без статуса")
 
         processed_total = 0
         remaining = len(projects)
         offset = 0
-        usage_in, usage_out = 0, 0  # реальный расход токенов Haiku за прогон
+        usage_in, usage_out = 0, 0  # реальный расход токенов Gemini за прогон
 
         while remaining > 0:
             if gen != _state["gen"]:
                 return
 
-            batch = projects[offset:offset + 40]
+            batch = projects[offset:offset + LLM_BATCH_SIZE]
             payload = json.dumps({
-                "secret": HAIKU_SECRET,
+                "secret": LLM_SECRET,
                 "projects": batch,
             }).encode("utf-8")
 
             req = urllib.request.Request(
-                HAIKU_WEBAPP_URL,
+                LLM_WEBAPP_URL,
                 data=payload,
                 headers={"Content-Type": "application/json"},
                 method="POST",
@@ -219,9 +243,11 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=
                 result = json.loads(resp.read().decode("utf-8"))
 
             results = result.get("results", [])
-            remaining = result.get("remaining", 0)
+            if not results:
+                raise RuntimeError("LLM Web App вернул пустой батч")
             processed_total += len(results)
-            offset += len(batch)
+            offset += len(results)
+            remaining = max(0, len(projects) - offset)
             u = result.get("usage") or {}
             usage_in  += u.get("input", 0)
             usage_out += u.get("output", 0)
@@ -240,6 +266,8 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=
                     v = cur_row[idx].strip() if len(cur_row) > idx else ""
                     return _sp.strip_placeholder(v)   # пометку «не найдено» — как пусто
 
+                is_apart = name in apart_set
+
                 # Отделка идёт в L к видовым (Q — ручные комментарии, НЕ трогаем)
                 отделка_haiku = r.get("отделка", "")
                 if отделка_haiku:
@@ -248,21 +276,20 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=
                     r.get("видовые",""), r.get("технические",""),
                     r.get("паркинг",""), отделка_haiku,
                 ]))
-                # ЦИАН/сайт/Яндекс (уже в ячейке) — база, Haiku добирает уникальное;
-                # если и после Haiku пусто → пометка «не найдено».
+                # ЦИАН/сайт/Яндекс (уже в ячейке) — база, Gemini добирает уникальное;
+                # если и после Gemini пусто → пометка «не найдено».
                 инфра   = _sp.mark_if_empty(_sp.merge_infra(_cur(10), r.get("инфраструктура","")))    # K
                 видовые = _sp.mark_if_empty(_sp.merge_features(_cur(11), видовые_haiku))               # L
-                метро   = _sp.mark_if_empty(_sp.merge_metro(_cur(12), r.get("метро","")))             # M
                 статус  = _sp.mark_if_empty(_sp.merge_features(_cur(13), r.get("статус","")))         # N
                 акции   = _sp.mark_if_empty(_sp.merge_features(_cur(14), r.get("акции","")))          # O
 
-                # Планировки — в I (Цены за лот) через пустую строку от цен;
-                # старый блок «Планировки: …» срезаем, чтобы не копился при перепрогонах
-                планировки_haiku = r.get("планировки", "")
-                if планировки_haiku:
-                    цены_cur = re.sub(r"\n*Планировки:.*$", "", _cur(8), flags=re.DOTALL).rstrip()
-                    цены = (цены_cur + "\n\nПланировки: " + планировки_haiku).strip()
-                    batch_updates.append({"range": f"I{row_i}:I{row_i}", "values": [[цены]]})
+                # M: у ЖК — метро; у апарта — локация (до моря/склона/центра)
+                if is_apart:
+                    _loc = r.get("локация", "").strip()
+                    _bm = _cur(12)
+                    метро = _sp.mark_if_empty((_bm + ("; " if _bm and _loc else "") + _loc).strip())
+                else:
+                    метро = _sp.mark_if_empty(_sp.merge_metro(_cur(12), r.get("метро","")))
 
                 batch_updates.append({"range": f"K{row_i}:K{row_i}", "values": [[инфра]]})
                 batch_updates.append({"range": f"L{row_i}:L{row_i}", "values": [[видовые]]})
@@ -270,26 +297,54 @@ def _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=
                 batch_updates.append({"range": f"N{row_i}:N{row_i}", "values": [[статус]]})
                 batch_updates.append({"range": f"O{row_i}:O{row_i}", "values": [[акции]]})
 
+                if is_apart:
+                    # Апарт: заполняем «ЦИАН-поля» из сайта (у апарт-отелей ЦИАН нет)
+                    dev = r.get("застройщик", "").strip() or _cur(3)
+                    uk  = r.get("ук", "").strip()
+                    if uk and "УК" not in dev:
+                        dev = (dev + ("\n" if dev else "") + "УК: " + uk).strip()
+                    лоты = r.get("лоты", "").strip() or _cur(6)          # G — номера/юниты
+                    эт   = r.get("этажность", "").strip() or _cur(7)     # H
+                    срок = r.get("срок", "").strip() or _cur(9)          # J
+                    batch_updates.append({"range": f"D{row_i}:D{row_i}", "values": [[_sp.mark_if_empty(dev)]]})
+                    batch_updates.append({"range": f"G{row_i}:G{row_i}", "values": [[_sp.mark_if_empty(лоты)]]})
+                    batch_updates.append({"range": f"H{row_i}:H{row_i}", "values": [[_sp.mark_if_empty(эт)]]})
+                    batch_updates.append({"range": f"J{row_i}:J{row_i}", "values": [[_sp.mark_if_empty(срок)]]})
+                    # I: цены + тип апартов + доходность (старый блок «Доходность:» срезаем)
+                    цены_base = re.sub(r"\n*Доходность:.*$", "", _cur(8), flags=re.DOTALL).rstrip()
+                    цены_base = цены_base or r.get("цена", "").strip()
+                    тип = r.get("тип", "").strip()
+                    дох = r.get("доходность", "").strip()
+                    parts = [p for p in [цены_base, тип, ("Доходность: " + дох) if дох else ""] if p]
+                    if parts:
+                        batch_updates.append({"range": f"I{row_i}:I{row_i}", "values": [["\n\n".join(parts)]]})
+                else:
+                    # ЖК: планировки → I (Цены) через пустую строку от цен;
+                    # старый блок «Планировки: …» срезаем, чтобы не копился при перепрогонах
+                    планировки_haiku = r.get("планировки", "")
+                    if планировки_haiku:
+                        цены_cur = re.sub(r"\n*Планировки:.*$", "", _cur(8), flags=re.DOTALL).rstrip()
+                        цены = (цены_cur + "\n\nПланировки: " + планировки_haiku).strip()
+                        batch_updates.append({"range": f"I{row_i}:I{row_i}", "values": [[цены]]})
+
             if batch_updates:
                 ws_lib.batch_update(batch_updates)
 
-            msg = f"  Haiku: разобрано {processed_total}/{len(projects)}, осталось {remaining}"
+            msg = f"  Gemini: разобрано {processed_total}/{len(projects)}, осталось {remaining}"
             log_lines.append(msg)
             _write_status("РАБОТАЕТ", command=command_label,
-                          progress=f"Haiku {processed_total}/{len(projects)}",
+                          progress=f"Gemini {processed_total}/{len(projects)}",
                           log_lines=log_lines)
             time.sleep(1)
 
-        # Реальная стоимость: Haiku 4.5 — $1/M входных, $5/M выходных токенов
-        cost = usage_in / 1e6 * 1.0 + usage_out / 1e6 * 5.0
         log_lines.append(
-            f"  Haiku готово: {processed_total} проектов | "
-            f"токены: in={usage_in:,} out={usage_out:,} | стоимость: ${cost:.4f}"
+            f"  ИИ-разбор готов: {processed_total} проектов | "
+            f"токены: in={usage_in:,} out={usage_out:,}"
         )
 
     except Exception as e:
-        log_lines.append(f"  Haiku ERROR: {e}")
-        print(f"[Haiku] ERROR: {e}")
+        log_lines.append(f"  Gemini ERROR: {e}")
+        print(f"[Gemini] ERROR: {e}")
 
 
 # ── Запуск парсера ───────────────────────────────────────────
@@ -389,9 +444,9 @@ def _run_parser(cmd, gen, project=None, limit=None, spreadsheet_id=None):
 
         proc.wait()
 
-        # После main.py → запускаем Haiku-разбор сайтов (только RUN_FULL)
+        # После main.py → запускаем Gemini-разбор сайтов (только RUN_FULL)
         if run_haiku and script[2] == "main.py" and not superseded():
-            _run_haiku_step(gen, cmd, command_label, log_lines, started, spreadsheet_id)
+            _run_llm_step(gen, cmd, command_label, log_lines, started, spreadsheet_id)
             if superseded():
                 return
 
