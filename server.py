@@ -475,9 +475,34 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(data, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_html(self, code, text):
+        body = text.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _public_status(self):
+        data = _read_status()
+        command = str(data.get("command") or "—")
+        if command.startswith("Один проект"):
+            command = "Один проект"
+        return {
+            "service": "online",
+            "parser": "running" if _is_running() else "idle",
+            "status": data.get("status") or "IDLE",
+            "command": command,
+            "progress": data.get("progress") or "—",
+            "eta": data.get("eta") or "—",
+            "updated": data.get("updated") or "—",
+        }
 
     def _check_secret(self, qs):
         return self.headers.get("X-Auth-Secret", "") in _ACCEPTED_SECRETS
@@ -485,6 +510,38 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         qs     = parse_qs(parsed.query)
+
+        if parsed.path == "/":
+            self._send_html(200, """<!doctype html>
+<meta charset="utf-8">
+<title>Статус парсера</title>
+<pre id="status">Загрузка...</pre>
+<script>
+async function refreshStatus() {
+  try {
+    const r = await fetch('/public-status', {cache: 'no-store'});
+    const s = await r.json();
+    document.getElementById('status').textContent = [
+      'Сервис: ' + s.service,
+      'Парсер: ' + s.parser,
+      'Статус: ' + s.status,
+      'Команда: ' + s.command,
+      'Прогресс: ' + s.progress,
+      'Осталось: ' + s.eta,
+      'Обновлено: ' + s.updated
+    ].join('\\n');
+  } catch (e) {
+    document.getElementById('status').textContent = 'Сервис недоступен: ' + e;
+  }
+}
+refreshStatus();
+setInterval(refreshStatus, 2000);
+</script>""")
+            return
+
+        if parsed.path == "/public-status":
+            self._send_json(200, self._public_status())
+            return
 
         if not self._check_secret(qs):
             self._send_json(403, {"error": "forbidden"})
@@ -555,7 +612,7 @@ def main():
     # стартовая подчистка осиротевших процессов
     _kill_strays()
     _write_status("IDLE", command="—")
-    # Слушаем только localhost — снаружи доступ только через nginx (TLS) на ka.performance360.su
+    # Слушаем только localhost — снаружи доступ только через nginx (TLS).
     server = HTTPServer(("127.0.0.1", PORT), Handler)
     print(f"[{datetime.now():%H:%M:%S}] Сервер запущен на порту {PORT}")
     server.serve_forever()

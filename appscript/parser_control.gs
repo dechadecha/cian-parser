@@ -10,7 +10,7 @@
 // Свойства скрипта). Ключи: SERVER_SECRET (обязателен), SERVER_BASE_URL.
 // Секрет в коде не хранится — без Property запросы получат 403.
 var _SP = PropertiesService.getScriptProperties();
-var _BASE = _SP.getProperty('SERVER_BASE_URL') || 'https://ka.performance360.su';
+var _BASE = _SP.getProperty('SERVER_BASE_URL') || 'https://ka.dgdprod.ru';
 
 var PARSER_CFG = {
   SERVER_SECRET : _SP.getProperty('SERVER_SECRET') || '',
