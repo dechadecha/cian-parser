@@ -2,8 +2,11 @@
 service_account.json
 .env
 
-# Внутренний гайд для Claude Code — остаётся локально, не в публичном репо
+# Локальные агентские инструкции и документы восстановления — не в репозиторий
 CLAUDE.md
+AGENTS.md
+STATUS.md
+PROJECT_HISTORY.md
 proxys_55820.txt
 proxies.txt
 secrets-local.txt

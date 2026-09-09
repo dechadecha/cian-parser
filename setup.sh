@@ -34,12 +34,13 @@ say "Ставлю браузер Playwright (chromium)..."
 # ── 2. Конфиг и секреты ──────────────────────────────────────
 if [ ! -f .env ]; then
   cp .env.example .env
-  warn ".env создан из шаблона — проверь значения (SERVER_SECRET, HAIKU_WEBAPP_URL и т.д.)"
+  warn ".env создан из шаблона — проверь значения (SERVER_SECRET, LLM_WEBAPP_URL и т.д.)"
 fi
 
 MISSING=0
 [ -f service_account.json ] || { warn "НЕТ service_account.json — положи ключ сервис-аккаунта Google рядом"; MISSING=1; }
 [ -f proxies.txt ]         || { warn "НЕТ proxies.txt — положи список прокси (host:port:user:pass построчно)"; MISSING=1; }
+chmod 600 .env service_account.json proxies.txt 2>/dev/null || true
 
 # ── 3. systemd-юнит (автозапуск сервера после ребута) ────────
 say "Генерирую systemd-юнит deploy/cian-parser.service..."
@@ -55,7 +56,7 @@ Type=simple
 User=$(whoami)
 WorkingDirectory=$PROJECT_DIR
 ExecStart=$PROJECT_DIR/venv/bin/python3 $PROJECT_DIR/server.py
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

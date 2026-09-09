@@ -70,11 +70,13 @@
    | `SERVER_SECRET` | **длинный случайный** секрет (сгенерируй, см. ниже) — им же настроишь `.env` на сервере |
    | `SERVER_BASE_URL` | `https://твой-домен` (адрес сервера, без слэша в конце) |
    | `LLM_DAILY_MAX` | `600` (потолок проектов/день, опционально) |
+   | `LLM_BATCH` | `20` (сколько проектов обрабатывает один вызов Web App) |
 
    Секрет удобно сгенерить: `python3 -c "import secrets,string; print(''.join(secrets.choice(string.ascii_letters+string.digits) for _ in range(40)))"`
 
-4. **Разверни Gemini Web App**: *Развернуть → Новое развёртывание → тип «Веб-приложение»*, «Выполнять как: Я», «Доступ: Все» → **Развернуть**. Скопируй выданный **URL** (`.../exec`) — он пойдёт в `.env` как `LLM_WEBAPP_URL`.
-5. Обнови страницу таблицы — появится меню **«🤖 ЦИАН Парсер»**.
+4. Запусти из редактора `testGemini`. Если модель недоступна ключу, запусти `testGeminiModels` и выбери доступную `generateContent`-модель в `GEMINI_MODEL`.
+5. **Разверни Gemini Web App**: *Развернуть → Новое развёртывание → тип «Веб-приложение»*, «Выполнять как: Я», «Доступ: Все» → **Развернуть**. Скопируй выданный **URL** (`.../exec`) — он пойдёт в `.env` как `LLM_WEBAPP_URL`.
+6. Обнови страницу таблицы — появится меню **«🤖 ЦИАН Парсер»**.
 
 ---
 
@@ -95,8 +97,15 @@ cp .env.example .env
 Заполни `.env`:
 ```bash
 SERVER_SECRET=<тот же секрет, что в Script Properties>
-LLM_WEBAPP_URL=<URL из шага 1.4>
+LLM_WEBAPP_URL=<URL из шага 1.5>
+LLM_BATCH_SIZE=20
 # SPREADSHEET_ID не нужен — приходит от Apps Script
+```
+
+Закрой доступ к локальным секретам другим пользователям сервера:
+
+```bash
+chmod 600 .env service_account.json proxies.txt
 ```
 
 Запусти установку:
@@ -129,18 +138,27 @@ sudo apt install nginx certbot python3-certbot-nginx
 Создай `/etc/nginx/sites-available/cian` (замени домен):
 ```nginx
 server {
+    listen 80;
+    listen [::]:80;
     server_name твой-домен;
+
     location / {
         proxy_pass http://127.0.0.1:3010;
+        proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_buffering off;
+        proxy_cache off;
     }
 }
 ```
 ```bash
 sudo ln -s /etc/nginx/sites-available/cian /etc/nginx/sites-enabled/
-sudo certbot --nginx -d твой-домен      # выпустит TLS, допишет 443
+sudo nginx -t
+sudo systemctl reload nginx
+sudo certbot --nginx -d твой-домен      # выпустит TLS и настроит redirect на HTTPS
 sudo systemctl reload nginx
 ```
 
@@ -154,7 +172,13 @@ sudo systemctl reload nginx
 # на сервере — сервер отвечает и секрет совпадает:
 curl -s -H "X-Auth-Secret: <твой секрет>" https://твой-домен/status
 # → {"status": "IDLE", ...}
+
+# публичный безопасный health-check, без секрета:
+curl -s https://твой-домен/public-status
+# → {"service":"online","parser":"idle",...}
 ```
+
+Корень `https://твой-домен/` показывает тот же безопасный статус простым текстом и обновляется раз в 2 секунды. Полный лог, названия проектов и управление доступны только через защищённые эндпоинты.
 
 В таблице: **🤖 ЦИАН Парсер → 🎯 Один проект** → введи название проекта из `Справочник_проектов`. Открой **📊 Статус** — должен пойти прогресс, а строка проекта заполниться в `Библиотека_данных`.
 
@@ -164,12 +188,14 @@ curl -s -H "X-Auth-Secret: <твой секрет>" https://твой-домен/
 
 ## Шпаргалка соответствия секретов
 
-Один секрет `SERVER_SECRET` используется в трёх местах и **должен везде совпадать**:
+Один секрет `SERVER_SECRET` хранится в двух местах и **должен совпадать**:
 
 | Где | Что |
 |-----|-----|
 | `.env` на сервере | `SERVER_SECRET=...` — сервер принимает `/run` и `/status`; им же ходит в Gemini Web App |
 | Script Properties (Apps Script) | `SERVER_SECRET` — `parser_control.gs` шлёт его серверу, `haiku_extract.gs` им проверяет входящие |
+
+`GEMINI_API_KEY` хранится **только** в Script Properties. В `.env`, Python-код и Git его не копировать. `LLM_WEBAPP_URL` хранится в `.env`: это не API-ключ, но его также не нужно хардкодить в `server.py`.
 
 ID таблицы нигде не прописан — Apps Script передаёт `ss.getId()` в каждом запросе, парсер пишет в вызвавшую его таблицу. Один сервер обслуживает сколько угодно таблиц (лишь бы каждая была расшарена на сервис-аккаунт).
 
@@ -183,5 +209,7 @@ ID таблицы нигде не прописан — Apps Script переда�
 | Все запросы `/run` → 403 | `SERVER_SECRET` в `.env` и Script Properties не совпадают (или пуст) |
 | ЦИАН отдаёт короткую страницу/403 | кончился трафик прокси (HTTP 407) или прокси не заданы |
 | Gemini ничего не пишет | неверный `LLM_WEBAPP_URL`, не задан `GEMINI_API_KEY`, модель недоступна ключу или выбран дневной лимит |
+| Gemini API 404 по модели | модель закрыта для новых аккаунтов; запусти `testGeminiModels` и обнови `GEMINI_MODEL` |
+| Домен открывается только по HTTP | DNS ещё не разошёлся или Certbot не запускался; проверь A-запись, затем `sudo certbot --nginx -d <домен>` |
 | Сервер не встаёт после ребута | не установлен systemd-юнит (шаг 2.2) |
 | Сайты застройщиков — пустышки/404 | не режь CSS в `browser.py` (SPA без стилей падают в 404-заглушку) |

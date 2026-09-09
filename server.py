@@ -269,17 +269,17 @@ def _run_llm_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=No
                 is_apart = name in apart_set
 
                 # Отделка идёт в L к видовым (Q — ручные комментарии, НЕ трогаем)
-                отделка_haiku = r.get("отделка", "")
-                if отделка_haiku:
-                    отделка_haiku = "Отделка: " + отделка_haiku
-                видовые_haiku = " | ".join(filter(None, [
+                отделка_llm = r.get("отделка", "")
+                if отделка_llm:
+                    отделка_llm = "Отделка: " + отделка_llm
+                видовые_llm = " | ".join(filter(None, [
                     r.get("видовые",""), r.get("технические",""),
-                    r.get("паркинг",""), отделка_haiku,
+                    r.get("паркинг",""), отделка_llm,
                 ]))
                 # ЦИАН/сайт/Яндекс (уже в ячейке) — база, Gemini добирает уникальное;
                 # если и после Gemini пусто → пометка «не найдено».
                 инфра   = _sp.mark_if_empty(_sp.merge_infra(_cur(10), r.get("инфраструктура","")))    # K
-                видовые = _sp.mark_if_empty(_sp.merge_features(_cur(11), видовые_haiku))               # L
+                видовые = _sp.mark_if_empty(_sp.merge_features(_cur(11), видовые_llm))                 # L
                 статус  = _sp.mark_if_empty(_sp.merge_features(_cur(13), r.get("статус","")))         # N
                 акции   = _sp.mark_if_empty(_sp.merge_features(_cur(14), r.get("акции","")))          # O
 
@@ -321,10 +321,10 @@ def _run_llm_step(gen, cmd, command_label, log_lines, started, spreadsheet_id=No
                 else:
                     # ЖК: планировки → I (Цены) через пустую строку от цен;
                     # старый блок «Планировки: …» срезаем, чтобы не копился при перепрогонах
-                    планировки_haiku = r.get("планировки", "")
-                    if планировки_haiku:
+                    планировки_llm = r.get("планировки", "")
+                    if планировки_llm:
                         цены_cur = re.sub(r"\n*Планировки:.*$", "", _cur(8), flags=re.DOTALL).rstrip()
-                        цены = (цены_cur + "\n\nПланировки: " + планировки_haiku).strip()
+                        цены = (цены_cur + "\n\nПланировки: " + планировки_llm).strip()
                         batch_updates.append({"range": f"I{row_i}:I{row_i}", "values": [[цены]]})
 
             if batch_updates:
@@ -360,7 +360,7 @@ def _run_parser(cmd, gen, project=None, limit=None, spreadsheet_id=None):
     if limit:
         command_label += f" [лимит {limit}]"
 
-    run_haiku = cmd in ("RUN_FULL", "RUN_RESUME")
+    run_llm = cmd in ("RUN_FULL", "RUN_RESUME")
 
     limit_args = ["--limit", str(limit)] if limit else []
 
@@ -445,7 +445,7 @@ def _run_parser(cmd, gen, project=None, limit=None, spreadsheet_id=None):
         proc.wait()
 
         # После main.py → запускаем Gemini-разбор сайтов (только RUN_FULL)
-        if run_haiku and script[2] == "main.py" and not superseded():
+        if run_llm and script[2] == "main.py" and not superseded():
             _run_llm_step(gen, cmd, command_label, log_lines, started, spreadsheet_id)
             if superseded():
                 return
