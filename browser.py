@@ -15,12 +15,17 @@ except ImportError:
 
 import config
 
+# UA должен совпадать с версией реального Chromium (Playwright 1.63 → Chrome 153).
+# Устаревший/чужой UA (Firefox на движке Chromium) — прямой сигнал бота для WAF.
 USER_AGENTS = [
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36",
 ]
+
+# Полноценный Chromium в new headless вместо урезанного chrome-headless-shell.
+# С сентября 2026 WAF ЦИАН режет headless-shell (и старый Chromium 124) с ЛЮБОГО
+# IP, а полноценный Chromium 153 пропускает — и через пул proxys.io, и напрямую.
+BROWSER_CHANNEL = "chromium"
 
 PROXIES_FILE = os.path.join(os.path.dirname(__file__), "proxies.txt")
 # Креды прокси берутся ИЗ САМОГО ЛИСТА (формат host:port:user:pass).
@@ -34,6 +39,16 @@ PROXY_PASSWORD = os.getenv("PROXY_PASSWORD", "")
 # тысячи прокси не поможет. Лучше SKIP и добрать позже «Докачкой».
 MAX_PROXY_ATTEMPTS = 6
 
+# Отдельный прокси для ЦИАН (напр. socks5://127.0.0.1:1080 — SSH-туннель на
+# зарубежный сервер). В сентябре 2026 WAF ЦИАН забанил весь пул proxys.io,
+# а с зарубежного IP ЦИАН открывается нормально. Пусто — ЦИАН идёт через общий пул.
+CIAN_PROXY = os.getenv("CIAN_PROXY", "")
+CIAN_PROXY_ATTEMPTS = 3
+
+# Признаки страницы-блокировки вместо контента (WAF ЦИАН, капча Яндекса).
+# Такая страница весит ~20 КБ и без проверки уходила бы в парсинг как данные.
+BLOCK_MARKERS = ("cian_waf_block", "Обнаружен подозрительный трафик", "showcaptcha")
+
 # Экономия трафика: эти типы ресурсов не нужны для парсинга текста.
 # Режем их на лету → −70-80% трафика (важно для резидентных прокси с лимитом).
 # Скрипты/XHR НЕ режем — SPA-сайты застройщиков без них не отрендерят данные.
@@ -44,6 +59,37 @@ BLOCKED_RESOURCE_TYPES = {"image", "media", "font"}
 
 class UnsafeUrlError(Exception):
     pass
+
+
+class BlockedError(Exception):
+    """Источник отдал страницу блокировки/капчи вместо контента."""
+    pass
+
+
+def _is_cian(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host == "cian.ru" or host.endswith(".cian.ru")
+
+
+def _check_blocked(content: str, final_url: str):
+    if "showcaptcha" in final_url or any(m in content for m in BLOCK_MARKERS):
+        raise BlockedError(f"страница блокировки/капчи ({final_url[:80]})")
+
+
+def _proxy_attempts(url: str) -> tuple[list, bool]:
+    """Список прокси для попыток и можно ли падать на прямое подключение.
+    ЦИАН при заданном CIAN_PROXY — только через него: напрямую с ВПС ЦИАН
+    отдаёт 403, а общий пул забанен WAF."""
+    if CIAN_PROXY and _is_cian(url):
+        return [{"server": CIAN_PROXY}] * CIAN_PROXY_ATTEMPTS, False
+    proxies = load_proxies()
+    if not proxies:
+        return [], True
+    # Случайный старт чтобы не всегда бить в один прокси;
+    # берём только первые MAX_PROXY_ATTEMPTS — не перебираем тысячу
+    start = random.randint(0, len(proxies) - 1)
+    ordered = proxies[start:] + proxies[:start]
+    return ordered[:MAX_PROXY_ATTEMPTS], True
 
 
 def _assert_safe_url(url: str):
@@ -122,6 +168,7 @@ async def _apply_stealth(page: Page):
 async def _fetch_with_proxy(url: str, proxy: dict | None, wait_selector: str, timeout: int, block_scripts: bool = False) -> str:
     launch_kwargs = {
         "headless": True,
+        "channel": BROWSER_CHANNEL,
         "args": [
             "--no-sandbox",
             "--disable-blink-features=AutomationControlled",
@@ -187,6 +234,7 @@ async def _fetch_with_proxy(url: str, proxy: dict | None, wait_selector: str, ti
             await page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
             await asyncio.sleep(1.5)
             html = await page.content()
+            _check_blocked(html, page.url)
         finally:
             await browser.close()
     return html
@@ -200,15 +248,9 @@ async def fetch_page(url: str, wait_selector: str = None, timeout: int = 30000, 
     block_scripts=True — резать JS (для ЦИАН; сайтам застройщиков НЕ ставить).
     """
     _assert_safe_url(url)
-    proxies = load_proxies()
-    if not proxies:
+    attempts, direct_ok = _proxy_attempts(url)
+    if not attempts:
         return await _fetch_with_proxy(url, None, wait_selector, timeout, block_scripts)
-
-    # Случайный старт чтобы не всегда бить в один прокси
-    start = random.randint(0, len(proxies) - 1)
-    ordered = proxies[start:] + proxies[:start]
-    # Берём только первые MAX_PROXY_ATTEMPTS — не перебираем тысячу
-    attempts = ordered[:MAX_PROXY_ATTEMPTS]
 
     last_error = None
     for i, proxy in enumerate(attempts, 1):
@@ -217,11 +259,16 @@ async def fetch_page(url: str, wait_selector: str = None, timeout: int = 30000, 
             return html
         except Exception as e:
             err_msg = str(e)
-            if "ERR_TUNNEL_CONNECTION_FAILED" in err_msg or "402" in err_msg:
+            if isinstance(e, BlockedError):
+                print(f"  ↳ прокси {i} из {len(attempts)}: БЛОКИРОВКА — {err_msg[:80]}")
+            elif "ERR_TUNNEL_CONNECTION_FAILED" in err_msg or "402" in err_msg:
                 print(f"  ↳ прокси {i} из {len(attempts)}: туннель заблокирован...")
             else:
                 print(f"  ↳ прокси {i} из {len(attempts)}: {type(e).__name__}: {err_msg[:80]}")
             last_error = e
+
+    if not direct_ok:
+        raise Exception(f"ЦИАН-прокси не отдал страницу. Последняя ошибка: {last_error}")
 
     # Fallback: без прокси
     print(f"  ↳ все прокси провалились, пробуем без прокси...")
@@ -239,6 +286,7 @@ async def _fetch_innertext(url: str, proxy: dict | None, wait_selector: str, tim
     """Загружает SPA-страницу и возвращает innerText (для Яндекс Недвижимости)."""
     launch_kwargs = {
         "headless": True,
+        "channel": BROWSER_CHANNEL,
         "args": ["--no-sandbox", "--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"],
     }
     if proxy:
@@ -267,6 +315,7 @@ async def _fetch_innertext(url: str, proxy: dict | None, wait_selector: str, tim
                     pass
             await asyncio.sleep(2)
             text = await page.evaluate("document.body.innerText")
+            _check_blocked(text, page.url)
         finally:
             await browser.close()
     return text
@@ -275,13 +324,9 @@ async def _fetch_innertext(url: str, proxy: dict | None, wait_selector: str, tim
 async def fetch_innertext(url: str, wait_selector: str = None, timeout: int = 30000) -> str:
     """Перебирает прокси и возвращает innerText страницы (для SPA как Яндекс)."""
     _assert_safe_url(url)
-    proxies = load_proxies()
-    if not proxies:
+    attempts, direct_ok = _proxy_attempts(url)
+    if not attempts:
         return await _fetch_innertext(url, None, wait_selector, timeout)
-
-    start = random.randint(0, len(proxies) - 1)
-    ordered = proxies[start:] + proxies[:start]
-    attempts = ordered[:MAX_PROXY_ATTEMPTS]
 
     last_error = None
     for i, proxy in enumerate(attempts, 1):
@@ -290,6 +335,9 @@ async def fetch_innertext(url: str, wait_selector: str = None, timeout: int = 30
         except Exception as e:
             print(f"  ↳ прокси {i} из {len(attempts)}: {type(e).__name__}: {str(e)[:80]}")
             last_error = e
+
+    if not direct_ok:
+        raise Exception(f"ЦИАН-прокси не отдал страницу. Последняя ошибка: {last_error}")
 
     try:
         return await _fetch_innertext(url, None, wait_selector, timeout)
